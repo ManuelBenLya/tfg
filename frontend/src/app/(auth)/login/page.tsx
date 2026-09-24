@@ -3,7 +3,6 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Shield, Lock, Mail, ArrowRight } from 'lucide-react';
-// 🌟 Asegúrate de tener getMeAPI exportado en tu authService
 import { loginAPI, getMeAPI } from '@/services/authService'; 
 
 export default function LoginPage() {
@@ -25,7 +24,6 @@ export default function LoginPage() {
       if (data.access_token) {
         localStorage.setItem('token', data.access_token);
         
-        // 2. 🌟 NUEVO: Usamos el token para pedir los datos del usuario (rol, empresa)
         const userData = await getMeAPI(data.access_token);
         
         // Lo guardamos en formato texto (JSON) para que Next.js pueda leerlo
@@ -54,7 +52,7 @@ export default function LoginPage() {
           <div className="inline-flex p-3 bg-main/10 text-main rounded-2xl border border-main/20 mb-1">
             <Shield size={32} />
           </div>
-          <h1 className="text-2xl font-bold text-title">SITEM Monitoring</h1>
+          <h1 className="text-2xl font-bold text-title">SMI Monitoring</h1>
           <p className="text-text text-sm">Introduce tus credenciales para acceder al panel central.</p>
         </div>
 
