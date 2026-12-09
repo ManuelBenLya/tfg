@@ -21,7 +21,7 @@ VENTANA_DEBOUNCE = timedelta(minutes=15)
 
 UMBRALES_POR_DEFECTO = {
     "cpu": 90.0,
-    "ram": 16000.0,
+    "ram": 90.0,  # % de RAM en uso (antes eran MB absolutos)
     "disco": 90.0,
     "red": 500.0,
 }
@@ -41,6 +41,19 @@ def _umbral(valor: float | None, categoria: str) -> float:
     return valor if valor is not None else UMBRALES_POR_DEFECTO[categoria]
 
 
+def porcentaje_ram(metrica: dict) -> float | None:
+    """
+    % de RAM en uso. El umbral de RAM es un porcentaje: un valor absoluto en MB no servía
+    (en una máquina de 8 GB nunca saltaba y en una de 64 GB saltaba siempre).
+    Devuelve None si el agente no envía la RAM total (agentes antiguos): no se evalúa.
+    """
+    usada = metrica.get("ram_usage_mb")
+    total = metrica.get("ram_total_mb")
+    if usada is None or not total:
+        return None
+    return round(usada * 100.0 / total, 2)
+
+
 def detectar_incidencias(metrica: dict, servidor: Servidor) -> list[tuple[str, str]]:
     """
     Devuelve una lista de (categoria, mensaje) con TODAS las métricas que igualan
@@ -53,7 +66,7 @@ def detectar_incidencias(metrica: dict, servidor: Servidor) -> list[tuple[str, s
     umbral_red = _umbral(servidor.umbral_red, "red")
 
     cpu = metrica.get("cpu_usage_pct")
-    ram = metrica.get("ram_usage_mb")
+    ram = porcentaje_ram(metrica)
     disco = metrica.get("disk_usage_pct")
     red = metrica.get("network_latency_ms")
 
@@ -61,7 +74,7 @@ def detectar_incidencias(metrica: dict, servidor: Servidor) -> list[tuple[str, s
     if cpu is not None and cpu >= umbral_cpu:
         incidencias.append(("cpu", f"{PREFIJOS['cpu']}: {cpu}% (Supera el umbral de {umbral_cpu}%)"))
     if ram is not None and ram >= umbral_ram:
-        incidencias.append(("ram", f"{PREFIJOS['ram']}: {ram}MB (Supera el umbral de {umbral_ram}MB)"))
+        incidencias.append(("ram", f"{PREFIJOS['ram']}: {ram}% (Supera el umbral de {umbral_ram}%)"))
     if disco is not None and disco >= umbral_disco:
         incidencias.append(("disco", f"{PREFIJOS['disco']}: {disco}% (Supera el umbral de {umbral_disco}%)"))
     if red is not None and red >= umbral_red:

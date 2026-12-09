@@ -1,0 +1,157 @@
+"""
+Visibilidad de servidores por rol, regeneración del token del agente, umbrales, borrado en
+cascada, historial de alertas e informe PDF.
+"""
+import pytest
+
+from app.models.models import MetricaHardware
+from app.services.pdf_generator import _texto_pdf, generar_conclusion_simbolica
+
+
+@pytest.fixture
+def equipo(api):
+    """Empresa con dos administradores y un técnico; el primer admin crea un servidor."""
+    admin1 = api.crear_empresa("Empresa Equipo", "admin1@equipo.com")
+    _, admin2 = api.crear_empleado(admin1, "admin2@equipo.com", rol="admin")
+    tecnico_id, tecnico = api.crear_empleado(admin1, "tecnico@equipo.com")
+    servidor = api.crear_servidor(admin1, "SRV-EQUIPO")
+    return {"admin1": admin1, "admin2": admin2, "tecnico": tecnico, "tecnico_id": tecnico_id, "srv": servidor}
+
+
+def test_un_segundo_admin_ve_los_servidores_creados_por_otro_admin(api, equipo):
+    """Antes el listado solo mostraba los servidores asignados, también a los administradores."""
+    api.enviar_metrica(equipo["srv"]["token_auth"])
+    auth = api.auth(equipo["admin2"])
+
+    nombres = [s["nombre"] for s in api.client.get("/api/servidores/", headers=auth).json()]
+    assert nombres == ["SRV-EQUIPO"]
+    assert api.client.get(f"/api/metricas/{equipo['srv']['id']}", headers=auth).status_code == 200
+    assert api.client.get(f"/api/servidores/{equipo['srv']['id']}/reporte-pdf", headers=auth).status_code == 200
+
+
+def test_tecnico_solo_ve_el_servidor_cuando_se_le_asigna(api, equipo):
+    auth_tecnico = api.auth(equipo["tecnico"])
+    assert api.client.get("/api/servidores/", headers=auth_tecnico).json() == []
+    assert api.client.get(f"/api/metricas/{equipo['srv']['id']}", headers=auth_tecnico).status_code == 404
+
+    r = api.client.put(
+        f"/api/servidores/{equipo['srv']['id']}/asignar-usuarios",
+        json={"usuario_ids": [equipo["tecnico_id"]]},
+        headers=api.auth(equipo["admin1"]),
+    )
+    assert r.status_code == 200
+    assert [s["nombre"] for s in api.client.get("/api/servidores/", headers=auth_tecnico).json()] == ["SRV-EQUIPO"]
+
+
+def test_regenerar_token_invalida_el_anterior(api, equipo):
+    srv = equipo["srv"]
+    r = api.client.post(f"/api/servidores/{srv['id']}/regenerar-token", headers=api.auth(equipo["admin2"]))
+    assert r.status_code == 200
+    nuevo = r.json()["token_auth"]
+
+    assert nuevo != srv["token_auth"]
+    assert api.enviar_metrica(srv["token_auth"]).status_code == 401
+    assert api.enviar_metrica(nuevo).status_code == 201
+
+
+def test_regenerar_token_solo_admin_de_la_misma_empresa(api, equipo):
+    ruta = f"/api/servidores/{equipo['srv']['id']}/regenerar-token"
+    assert api.client.post(ruta, headers=api.auth(equipo["tecnico"])).status_code == 403
+
+    ajeno = api.crear_empresa("Empresa Ajena", "admin@ajena.com")
+    assert api.client.post(ruta, headers=api.auth(ajeno)).status_code == 404
+
+
+@pytest.mark.parametrize("campo,valor", [("umbral_ram", 150), ("umbral_cpu", 0), ("umbral_disco", 101), ("umbral_red", -1)])
+def test_umbrales_fuera_de_rango_se_rechazan(api, equipo, campo, valor):
+    umbrales = {"umbral_cpu": 90, "umbral_ram": 90, "umbral_disco": 90, "umbral_red": 500, campo: valor}
+    r = api.client.patch(
+        f"/api/servidores/{equipo['srv']['id']}/umbrales", json=umbrales, headers=api.auth(equipo["admin1"])
+    )
+    assert r.status_code == 422
+
+
+def test_servidor_nuevo_tiene_umbral_de_ram_en_porcentaje(api, equipo):
+    servidor = api.client.get("/api/servidores/", headers=api.auth(equipo["admin1"])).json()[0]
+    assert servidor["umbral_ram"] == 90.0
+
+
+def test_borrar_servidor_borra_sus_metricas_en_cascada(api, equipo, db_session):
+    api.enviar_metrica(equipo["srv"]["token_auth"])
+    assert db_session.query(MetricaHardware).count() == 1
+
+    r = api.client.delete(f"/api/servidores/{equipo['srv']['id']}", headers=api.auth(equipo["admin1"]))
+    assert r.status_code == 200
+    db_session.expire_all()
+    assert db_session.query(MetricaHardware).count() == 0
+
+
+# -------------------------------------------------------------------
+# Alertas
+# -------------------------------------------------------------------
+def test_alertas_incluyen_el_nombre_del_servidor_y_las_resueltas_no_desaparecen(api, equipo):
+    api.enviar_metrica(equipo["srv"]["token_auth"], cpu_usage_pct=99.0, disk_usage_pct=99.0)
+    auth = api.auth(equipo["admin1"])
+
+    pendientes = api.client.get("/api/alertas/pendientes", headers=auth).json()
+    assert len(pendientes) == 2
+    assert {a["servidor_nombre"] for a in pendientes} == {"SRV-EQUIPO"}
+    assert all(a["tiempo"].endswith("+00:00") for a in pendientes)
+
+    assert api.client.patch(f"/api/alertas/{pendientes[0]['id']}/marcar-leida", headers=auth).status_code == 200
+
+    def contar(estado):
+        return len(api.client.get("/api/alertas/", params={"estado": estado}, headers=auth).json())
+
+    assert (contar("todas"), contar("pendientes"), contar("resueltas")) == (2, 1, 1)
+
+
+def test_tecnico_no_asignado_no_puede_resolver_alertas(api, equipo):
+    api.enviar_metrica(equipo["srv"]["token_auth"], cpu_usage_pct=99.0)
+    alerta = api.client.get("/api/alertas/pendientes", headers=api.auth(equipo["admin1"])).json()[0]
+
+    r = api.client.patch(f"/api/alertas/{alerta['id']}/marcar-leida", headers=api.auth(equipo["tecnico"]))
+    assert r.status_code == 403
+    assert api.client.get("/api/alertas/", headers=api.auth(equipo["tecnico"])).json() == []
+
+
+# -------------------------------------------------------------------
+# Informe PDF
+# -------------------------------------------------------------------
+def test_pdf_con_emojis_en_el_nombre_no_falla(api, equipo):
+    """FPDF solo admite Latin-1: un emoji en el nombre provocaba un error 500."""
+    auth = api.auth(equipo["admin1"])
+    srv = api.crear_servidor(equipo["admin1"], "Servidor 🚀 Producción")
+    api.enviar_metrica(srv["token_auth"])
+
+    r = api.client.get(f"/api/servidores/{srv['id']}/reporte-pdf", headers=auth)
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/pdf"
+    assert r.content.startswith(b"%PDF")
+    assert 'filename="Reporte_Servidor___Producci_n.pdf"' in r.headers["content-disposition"]
+
+
+def test_texto_pdf_sustituye_lo_que_no_es_latin1():
+    assert _texto_pdf("Producción ñ") == "Producción ñ"
+    assert _texto_pdf("Servidor 🚀") == "Servidor ?"
+
+
+class _Servidor:
+    umbral_cpu = 50.0
+    umbral_ram = 90.0
+    umbral_disco = 90.0
+    umbral_red = 500.0
+
+
+def test_diagnostico_usa_los_umbrales_del_servidor():
+    """Antes los límites de CPU (85 %) y disco (90 %) estaban fijos en el código."""
+    sano = {"cpu_avg": 30.0, "ram_pct_avg": 20.0, "disco_avg": 20.0, "red_avg": 10.0}
+    assert "estable" in generar_conclusion_simbolica(sano, _Servidor())
+
+    cpu_alta = dict(sano, cpu_avg=60.0)  # por debajo de 85 %, pero por encima del umbral de 50 %
+    assert "procesador" in generar_conclusion_simbolica(cpu_alta, _Servidor())
+
+
+def test_diagnostico_sin_datos():
+    vacio = {"cpu_avg": None, "ram_pct_avg": None, "disco_avg": None, "red_avg": None}
+    assert "No hay métricas" in generar_conclusion_simbolica(vacio, _Servidor())

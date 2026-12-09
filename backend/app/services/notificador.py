@@ -1,16 +1,130 @@
-import requests
-import smtplib
 import logging
+import smtplib
+from dataclasses import dataclass
 from datetime import datetime
-from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from zoneinfo import ZoneInfo
+
+import requests
+
+from app.core.cifrado import SecretoIlegible, descifrar
 from app.core.config import settings
 from app.core.webhooks import es_webhook_discord_valido, es_webhook_slack_valido
 from app.models.enums import RolUsuario
-from app.models.models import Usuario, Servidor
+from app.models.models import Empresa, Servidor, Usuario
 
 logger = logging.getLogger("uvicorn.error")
 
+NOMBRE_PRODUCTO = "SMI"
+# Las fechas de las notificaciones se muestran en hora peninsular española
+ZONA_HORARIA = ZoneInfo("Europe/Madrid")
+
+
+def _fecha_actual() -> str:
+    return datetime.now(ZONA_HORARIA).strftime("%d/%m/%Y %H:%M:%S")
+
+
+# -------------------------------------------------------------------
+# CORREO ELECTRÓNICO
+# -------------------------------------------------------------------
+@dataclass
+class ConfigSMTP:
+    host: str | None
+    port: int
+    user: str | None
+    password: str | None
+    remitente: str | None
+
+    @property
+    def completa(self) -> bool:
+        return bool(self.host and self.user and self.password)
+
+
+def configuracion_smtp(empresa: Empresa | None) -> ConfigSMTP:
+    """Cascada de configuración SMTP: la de la empresa si la tiene; si no, la global (.env)."""
+    if empresa and empresa.smtp_host:
+        try:
+            password = descifrar(empresa.smtp_password)
+        except SecretoIlegible:
+            logger.error(
+                f"La contraseña SMTP de la empresa '{empresa.nombre}' se cifró con otra SECRET_KEY: "
+                "vuelve a introducirla en Ajustes."
+            )
+            password = None
+        return ConfigSMTP(
+            host=empresa.smtp_host,
+            port=empresa.smtp_port or 587,
+            user=empresa.smtp_user,
+            password=password,
+            remitente=empresa.smtp_from or empresa.smtp_user,
+        )
+    return ConfigSMTP(
+        host=settings.SMTP_HOST,
+        port=settings.SMTP_PORT,
+        user=settings.SMTP_USER,
+        password=settings.SMTP_PASSWORD,
+        remitente=settings.SMTP_FROM or settings.SMTP_USER,
+    )
+
+
+def enviar_email(empresa: Empresa | None, destinatario: str, asunto: str, cuerpo: str) -> bool:
+    """
+    Envía un correo con la configuración SMTP de la empresa (o la global).
+    Devuelve True si se envió. Sin configuración SMTP solo se registra en el log (modo simulado).
+    """
+    config = configuracion_smtp(empresa)
+    if not config.completa:
+        logger.info(f"[EMAIL SIMULADO] Para: {destinatario} | Asunto: {asunto}\n{cuerpo}")
+        return False
+
+    try:
+        # Brevo expone una API HTTP alternativa a SMTP, útil cuando el hosting
+        # bloquea los puertos SMTP salientes (ej. Render Free Tier)
+        if "brevo" in config.host.lower():
+            respuesta = requests.post(
+                "https://api.brevo.com/v3/smtp/email",
+                json={
+                    "sender": {"email": config.remitente, "name": f"{NOMBRE_PRODUCTO} Monitor"},
+                    "to": [{"email": destinatario}],
+                    "subject": asunto,
+                    "textContent": cuerpo,
+                },
+                headers={"api-key": config.password, "Content-Type": "application/json", "accept": "application/json"},
+                timeout=10,
+            )
+            if respuesta.status_code == 201:
+                logger.info(f"Correo enviado a {destinatario} (vía API de Brevo)")
+                return True
+            logger.error(f"Error al enviar correo por la API de Brevo: {respuesta.status_code} - {respuesta.text}")
+            return False
+
+        mensaje = MIMEMultipart()
+        mensaje["From"] = config.remitente
+        mensaje["To"] = destinatario
+        mensaje["Subject"] = asunto
+        mensaje.attach(MIMEText(cuerpo, "plain", "utf-8"))
+
+        # Puerto 465 usa SSL directo; el resto STARTTLS (negociación sobre texto plano)
+        if config.port == 465:
+            with smtplib.SMTP_SSL(config.host, config.port, timeout=15) as servidor_smtp:
+                servidor_smtp.login(config.user, config.password)
+                servidor_smtp.send_message(mensaje)
+        else:
+            with smtplib.SMTP(config.host, config.port, timeout=15) as servidor_smtp:
+                servidor_smtp.starttls()
+                servidor_smtp.login(config.user, config.password)
+                servidor_smtp.send_message(mensaje)
+        logger.info(f"Correo enviado a {destinatario}")
+        return True
+    except Exception as e:
+        logger.error(f"Error al enviar correo electrónico a {destinatario}: {e}")
+        return False
+
+
+# -------------------------------------------------------------------
+# ALERTAS
+# -------------------------------------------------------------------
 def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
     """
     Distribuye notificaciones de alerta por todos los canales configurados
@@ -32,6 +146,7 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
     usuarios_a_notificar = list({u.id: u for u in (admins + tecnicos)}.values())
 
     logger.info(f"Notificando alerta a {len(usuarios_a_notificar)} usuarios para el servidor {servidor.nombre}")
+    fecha = _fecha_actual()
 
     for user in usuarios_a_notificar:
         # Solo dominios oficiales (protección SSRF también para URLs guardadas antes de validar)
@@ -40,14 +155,14 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
                 payload = {
                     "embeds": [
                         {
-                            "title": "🚨 ALERTA DE INFRAESTRUCTURA (SITEM)",
+                            "title": f"🚨 ALERTA DE INFRAESTRUCTURA ({NOMBRE_PRODUCTO})",
                             "description": f"Se ha detectado una anomalía en el servidor **{servidor.nombre}**.",
                             "color": 15158332,
                             "fields": [
                                 {"name": "Servidor", "value": servidor.nombre, "inline": True},
                                 {"name": "Dirección IP", "value": servidor.ip_direccion, "inline": True},
                                 {"name": "Detalle", "value": mensaje, "inline": False},
-                                {"name": "Fecha", "value": datetime.now().strftime("%d/%m/%Y %H:%M:%S"), "inline": False}
+                                {"name": "Fecha", "value": fecha, "inline": False}
                             ]
                         }
                     ]
@@ -60,7 +175,11 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
         if es_webhook_slack_valido(user.slack_webhook):
             try:
                 payload = {
-                    "text": f"🚨 *ALERTA DE INFRAESTRUCTURA (SITEM)* 🚨\n*Servidor:* {servidor.nombre} (IP: {servidor.ip_direccion})\n*Detalle:* {mensaje}\n*Fecha:* {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}"
+                    "text": (
+                        f"🚨 *ALERTA DE INFRAESTRUCTURA ({NOMBRE_PRODUCTO})* 🚨\n"
+                        f"*Servidor:* {servidor.nombre} (IP: {servidor.ip_direccion})\n"
+                        f"*Detalle:* {mensaje}\n*Fecha:* {fecha}"
+                    )
                 }
                 res = requests.post(user.slack_webhook.strip(), json=payload, timeout=5)
                 logger.info(f"Notificación de Slack enviada a {user.email} (Status: {res.status_code})")
@@ -68,75 +187,13 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
                 logger.error(f"Error al enviar notificación a Slack para {user.email}: {e}")
 
         if user.recibir_alertas_email is not False:
-            empresa = servidor.empresa
-            
-            # Cascada de configuración SMTP: empresa > global (.env) > por defecto
-            smtp_host = empresa.smtp_host if (empresa and empresa.smtp_host) else getattr(settings, "SMTP_HOST", None)
-            smtp_port = empresa.smtp_port if (empresa and empresa.smtp_port) else getattr(settings, "SMTP_PORT", 587)
-            smtp_user = empresa.smtp_user if (empresa and empresa.smtp_user) else getattr(settings, "SMTP_USER", None)
-            smtp_password = empresa.smtp_password if (empresa and empresa.smtp_password) else getattr(settings, "SMTP_PASSWORD", None)
-            smtp_from = empresa.smtp_from if (empresa and empresa.smtp_from) else getattr(settings, "SMTP_FROM", "alertas@sitem.com")
-
-            if not smtp_user or not smtp_password or not smtp_host:
-                logger.info(f"[EMAIL MOCK] Enviando alerta por correo a {user.email} -> {mensaje}")
-            else:
-                try:
-                    body = f"""
-                    SMI - Sistema de Monitorización de Infraestructura
-                    
-                    Se ha generado una alerta en uno de tus servidores:
-                    
-                    Servidor: {servidor.nombre}
-                    IP: {servidor.ip_direccion}
-                    Alerta: {mensaje}
-                    Fecha: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}
-                    
-                    Por favor, accede al panel de control para más detalles.
-                    """
-
-                    # Brevo expone una API HTTP alternativa a SMTP, útil cuando el hosting
-                    # bloquea los puertos SMTP salientes (ej. Render Free Tier)
-                    if "brevo" in smtp_host.lower():
-                        headers = {
-                            "api-key": smtp_password,
-                            "Content-Type": "application/json",
-                            "accept": "application/json"
-                        }
-                        payload = {
-                            "sender": {
-                                "email": smtp_from,
-                                "name": "SMI Monitor"
-                            },
-                            "to": [
-                                {
-                                    "email": user.email
-                                }
-                            ],
-                            "subject": f" ALERTA SMI: {servidor.nombre}",
-                            "textContent": body
-                        }
-                        res = requests.post("https://api.brevo.com/v3/smtp/email", json=payload, headers=headers, timeout=10)
-                        if res.status_code == 201:
-                            logger.info(f"Correo de alerta enviado exitosamente a {user.email} (vía Brevo API)")
-                        else:
-                            logger.error(f"Error al enviar correo por API de Brevo: {res.status_code} - {res.text}")
-                    else:
-                        msg = MIMEMultipart()
-                        msg['From'] = smtp_from
-                        msg['To'] = user.email
-                        msg['Subject'] = f" ALERTA SMI: {servidor.nombre}"
-                        msg.attach(MIMEText(body, 'plain'))
-                        
-                        # Puerto 465 usa SSL directo; 587 usa STARTTLS (negociación sobre texto plano)
-                        if smtp_port == 465:
-                            with smtplib.SMTP_SSL(smtp_host, smtp_port) as server:
-                                server.login(smtp_user, smtp_password)
-                                server.send_message(msg)
-                        else:
-                            with smtplib.SMTP(smtp_host, smtp_port) as server:
-                                server.starttls()
-                                server.login(smtp_user, smtp_password)
-                                server.send_message(msg)
-                        logger.info(f"Correo de alerta enviado exitosamente a {user.email}")
-                except Exception as e:
-                    logger.error(f"Error al enviar correo electrónico a {user.email}: {e}")
+            cuerpo = (
+                f"{NOMBRE_PRODUCTO} - Sistema de Monitorización de Infraestructura\n\n"
+                "Se ha generado una alerta en uno de tus servidores:\n\n"
+                f"Servidor: {servidor.nombre}\n"
+                f"IP: {servidor.ip_direccion}\n"
+                f"Alerta: {mensaje}\n"
+                f"Fecha: {fecha}\n\n"
+                "Accede al panel de control para más detalles.\n"
+            )
+            enviar_email(servidor.empresa, user.email, f"ALERTA {NOMBRE_PRODUCTO}: {servidor.nombre}", cuerpo)

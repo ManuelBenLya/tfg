@@ -32,9 +32,11 @@ class Empresa(Base):
     smtp_password = Column(String, nullable=True)
     smtp_from = Column(String, nullable=True)
 
-    # cascade="all, delete-orphan": al eliminar una empresa se eliminan en cascada sus datos
-    usuarios = relationship("Usuario", back_populates="empresa", cascade="all, delete-orphan")
-    servidores = relationship("Servidor", back_populates="empresa", cascade="all, delete-orphan")
+    # Al eliminar una empresa se eliminan en cascada sus datos. passive_deletes=True delega
+    # el borrado en el ON DELETE CASCADE de la base de datos, en lugar de cargar en memoria
+    # todos los objetos hijos para borrarlos uno a uno.
+    usuarios = relationship("Usuario", back_populates="empresa", cascade="all, delete-orphan", passive_deletes=True)
+    servidores = relationship("Servidor", back_populates="empresa", cascade="all, delete-orphan", passive_deletes=True)
 
 
 class Usuario(Base):
@@ -70,15 +72,19 @@ class Servidor(Base):
     token_auth = Column(String, unique=True, nullable=False)
     estado = Column(String, nullable=False, default="Offline")
 
+    # Umbrales de alerta. CPU, RAM y disco en porcentaje (%); red en milisegundos.
+    # (umbral_ram era antes un valor absoluto en MB, que no servía para máquinas de distinto tamaño)
     umbral_cpu = Column(Float, default=90.0)
-    umbral_ram = Column(Float, default=16000.0) 
+    umbral_ram = Column(Float, default=90.0)
     umbral_disco = Column(Float, default=90.0)
     umbral_red = Column(Float, default=500.0)
 
     empresa = relationship("Empresa", back_populates="servidores")
     usuarios_con_acceso = relationship("Usuario", secondary=usuario_servidor, back_populates="servidores_supervisados")
-    metricas = relationship("MetricaHardware", back_populates="servidor", cascade="all, delete-orphan")
-    alertas = relationship("Alerta", back_populates="servidor", cascade="all, delete-orphan")
+    # passive_deletes=True: un servidor puede tener cientos de miles de métricas; sin esta opción
+    # SQLAlchemy las cargaría todas en memoria para borrarlas una a una al eliminar el servidor
+    metricas = relationship("MetricaHardware", back_populates="servidor", cascade="all, delete-orphan", passive_deletes=True)
+    alertas = relationship("Alerta", back_populates="servidor", cascade="all, delete-orphan", passive_deletes=True)
 
 
 class MetricaHardware(Base):
@@ -88,11 +94,14 @@ class MetricaHardware(Base):
     """
     __tablename__ = "metricas_hardware"
 
+    # UTC sin zona horaria (ver app/core/tiempo.py)
     tiempo = Column(DateTime, primary_key=True)
     servidor_id = Column(UUID(as_uuid=True), ForeignKey("servidores.id", ondelete="CASCADE"), primary_key=True)
     
     cpu_usage_pct = Column(Float)
     ram_usage_mb = Column(Float)
+    # RAM total de la máquina: permite calcular el % de uso (nulo en lecturas de agentes antiguos)
+    ram_total_mb = Column(Float, nullable=True)
     disk_usage_pct = Column(Float)
     disk_os_gb = Column(Float, default=0.0)
     disk_db_gb = Column(Float, default=0.0)
@@ -102,6 +111,13 @@ class MetricaHardware(Base):
     discos_json = Column(JSON, nullable=True)
 
     servidor = relationship("Servidor", back_populates="metricas")
+
+    @property
+    def ram_usage_pct(self) -> float | None:
+        """Porcentaje de RAM en uso; None si el agente no envió la RAM total."""
+        if not self.ram_total_mb or self.ram_usage_mb is None:
+            return None
+        return round(self.ram_usage_mb * 100.0 / self.ram_total_mb, 2)
 
 
 class Alerta(Base):

@@ -94,7 +94,38 @@ class EmpresaSMTPResponse(BaseModel):
 
 class EmpresaSMTPUpdate(BaseModel):
     smtp_host: str | None = None
-    smtp_port: int | None = None
+    smtp_port: int | None = Field(default=None, ge=1, le=65535)
     smtp_user: str | None = None
+    # Vacío = mantener la contraseña guardada
     smtp_password: str | None = None
     smtp_from: str | None = None
+
+    @field_validator("smtp_host", "smtp_user", "smtp_from")
+    @classmethod
+    def vacio_a_none(cls, valor: str | None) -> str | None:
+        if valor is None or not valor.strip():
+            return None
+        return valor.strip()
+
+
+# -------------------------------------------------------------------
+# CONTRASEÑAS
+# -------------------------------------------------------------------
+class CambioPassword(BaseModel):
+    """El propio usuario cambia su contraseña (necesita la actual)."""
+    password_actual: str
+    password_nueva: str = Field(min_length=8)
+
+
+class PasswordNueva(BaseModel):
+    """Un administrador asigna una contraseña temporal a un miembro de su equipo."""
+    password_nueva: str = Field(min_length=8)
+
+
+class SolicitudRecuperacion(BaseModel):
+    email: EmailStr
+
+
+class RestablecerPassword(BaseModel):
+    token: str
+    password_nueva: str = Field(min_length=8)

@@ -1,47 +1,47 @@
+import hmac
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy.orm import Session
-import jwt
 from jwt.exceptions import InvalidTokenError
+from sqlalchemy.orm import Session
 
-from app.core.security import SECRET_KEY, ALGORITHM
-from app.schemas.usuario import TokenData
-from app.models.models import Usuario
-from app.models.enums import RolUsuario
+from app.core.security import TIPO_SESION, decodificar_token, huella_password
 from app.db.database import get_db
+from app.models.enums import RolUsuario
+from app.models.models import Usuario
 
 # tokenUrl debe coincidir con la ruta real del endpoint de login para que Swagger UI lo detecte
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/usuarios/login")
 
 def get_current_user(
-    token: str = Depends(oauth2_scheme), 
+    token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db)
 ):
     """
     Dependencia de inyección que intercepta el JWT del header Authorization,
     lo decodifica y devuelve el usuario autenticado.
-    Bloquea con HTTP 401 si el token es inválido, expirado o el usuario no existe.
+    Bloquea con HTTP 401 si el token es inválido, ha caducado, el usuario no existe
+    o su contraseña ha cambiado desde que se emitió el token.
     """
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="No se pudieron validar las credenciales",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    
+
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        email: str = payload.get("sub")
-        if email is None:
-            raise credentials_exception
-        token_data = TokenData(email=email)
+        payload = decodificar_token(token, TIPO_SESION)
     except InvalidTokenError:
         raise credentials_exception
-        
-    usuario = db.query(Usuario).filter(Usuario.email == token_data.email).first()
-    
+
+    usuario = db.query(Usuario).filter(Usuario.email == payload["sub"]).first()
     if usuario is None:
         raise credentials_exception
-        
+
+    # Si la contraseña cambió, las sesiones emitidas antes dejan de valer
+    if not hmac.compare_digest(payload["pv"], huella_password(usuario.password_hash)):
+        raise credentials_exception
+
     return usuario
 
 

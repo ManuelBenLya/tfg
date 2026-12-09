@@ -1,350 +1,655 @@
+"""
+Agente de monitorización de SMI.
+
+Recoge métricas de hardware (CPU, RAM, discos y latencia de red) cada pocos segundos y las
+envía al backend. Tiene dos modos:
+
+  * Con interfaz (por defecto): icono en la bandeja del sistema con PyQt6.
+        python agente.py
+  * Sin interfaz, para servidores sin escritorio o como servicio de systemd:
+        python agente.py --sin-interfaz --url https://backend/api/metricas/ --token TOKEN
+    (también admite las variables de entorno SMI_API_URL y SMI_TOKEN).
+
+PyQt6 solo se importa en el modo con interfaz, así que en un servidor basta con instalar
+psutil y requests.
+"""
+import argparse
 import os
-import sys
-import time
-import psutil
-import requests
-import subprocess
 import platform
 import re
-from datetime import datetime
-from PyQt6.QtWidgets import (QApplication, QSystemTrayIcon, QMenu, QStyle, 
-                             QDialog, QVBoxLayout, QListWidget, QFormLayout, 
-                             QLineEdit, QPushButton, QMessageBox)
-from PyQt6.QtGui import QAction
-from PyQt6.QtCore import QThread, pyqtSignal, QSettings
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
+from urllib.parse import urlsplit, urlunsplit
 
-HOST_PING = "8.8.8.8"
+import psutil
+import requests
 
-def medir_latencia(host: str) -> float:
-    """Mide la latencia ICMP hacia un host mediante el comando ping del SO."""
-    parametro_count = "-n" if platform.system().lower() == "windows" else "-c"
-    comando = ["ping", parametro_count, "1", host]
+NOMBRE = "SMI Agente"
+ES_WINDOWS = platform.system().lower() == "windows"
+
+INTERVALO_SEGUNDOS = 5
+HOST_PING = os.environ.get("SMI_PING_HOST", "8.8.8.8")
+# (conexión, lectura): sin timeout, un backend colgado bloqueaba el agente para siempre
+TIMEOUT_PETICION = (5, 15)
+# Lecturas guardadas mientras el backend no responde: 720 x 5 s = 1 hora
+MAX_PENDIENTES = 720
+# Lecturas pendientes que se reenvían en cada ciclo, para no retrasar las nuevas
+REENVIOS_POR_CICLO = 30
+INTERVALO_CARPETAS_SEGUNDOS = 300
+
+# Se conserva el nombre original de QSettings para no perder la configuración ya guardada
+ORGANIZACION_QSETTINGS = "MiTFG"
+APLICACION_QSETTINGS = "AgenteMonitorizacion"
+
+
+# --------------------------------------------------------------------------------------
+# Utilidades
+# --------------------------------------------------------------------------------------
+
+def normalizar_url(url: str) -> str:
+    """
+    Completa la URL de la API: admite "backend.com", "https://backend.com",
+    ".../api" o ".../api/metricas" y devuelve siempre ".../api/metricas/".
+    """
+    url = (url or "").strip()
+    if not url:
+        return ""
+    if "://" not in url:
+        local = url.startswith(("localhost", "127.", "192.168.", "10."))
+        url = ("http://" if local else "https://") + url
+
+    partes = urlsplit(url)
+    ruta = partes.path.rstrip("/")
+    if ruta.endswith("/api/metricas"):
+        ruta += "/"
+    elif ruta.endswith("/api"):
+        ruta += "/metricas/"
+    elif ruta == "":
+        ruta = "/api/metricas/"
+    else:
+        ruta = partes.path  # Ruta personalizada: se respeta tal cual
+    return urlunsplit((partes.scheme, partes.netloc, ruta, partes.query, ""))
+
+
+def medir_latencia(host: str) -> float | None:
+    """Latencia ICMP con el comando ping del sistema. None si no se pudo medir."""
+    comando = ["ping", "-n", "1", "-w", "2000", host] if ES_WINDOWS else ["ping", "-c", "1", "-W", "2", host]
+    opciones = {}
+    if ES_WINDOWS:
+        # Evita que se abra una ventana de consola en cada ping con el ejecutable sin consola
+        opciones["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        resultado = subprocess.run(
-            comando, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=3
-        )
+        resultado = subprocess.run(comando, capture_output=True, text=True, timeout=4, **opciones)
         if resultado.returncode == 0:
-            # Regex compatible con Windows ("tiempo=Xms") y Linux/macOS ("time=X ms")
-            match = re.search(r'(?:time|tiempo)\s*[=<]\s*([\d\.,]+)\s*ms', resultado.stdout, re.IGNORECASE)
-            if match:
-                valor_str = match.group(1).replace(",", ".")
-                return round(float(valor_str), 2)
-    except Exception:
+            # Compatible con Windows ("tiempo=Xms", "tiempo<1ms") y Linux/macOS ("time=X ms")
+            coincidencia = re.search(r"(?:time|tiempo)\s*[=<]\s*([\d.,]+)\s*ms", resultado.stdout, re.IGNORECASE)
+            if coincidencia:
+                return round(float(coincidencia.group(1).replace(",", ".")), 2)
+    except (OSError, subprocess.SubprocessError, ValueError):
         pass
-    return 0.0
+    # Antes se devolvía 0.0, que en las gráficas parecía una red perfecta
+    return None
 
 
-def obtener_tamano_carpeta_gb(ruta_carpeta: str) -> float:
-    """Calcula el tamaño de una carpeta en Gigabytes. Devuelve 0.0 si no existe."""
-    total_size = 0
-    if not os.path.exists(ruta_carpeta):
-        return 0.0
-    
-    try:
-        for dirpath, dirnames, filenames in os.walk(ruta_carpeta):
-            for f in filenames:
-                fp = os.path.join(dirpath, f)
-                if not os.path.islink(fp):
-                    total_size += os.path.getsize(fp)
-    except PermissionError:
-        pass
-        
-    return round(total_size / (1024**3), 2)
-
-
-class VentanaConfiguracion(QDialog):
-    """Diálogo para configurar la URL del backend y el token de autenticación del agente."""
-    def __init__(self, parent_app):
-        super().__init__()
-        self.parent_app = parent_app
-        self.setWindowTitle("Configuración del Agente")
-        self.resize(400, 150)
-        
-        # QSettings persiste la configuración en el registro del SO (Windows) o archivo de preferencias (Linux/macOS)
-        self.settings = QSettings("MiTFG", "AgenteMonitorizacion")
-        
-        layout = QFormLayout()
-        
-        self.input_url = QLineEdit()
-        self.input_url.setText(self.settings.value("api_url", "http://127.0.0.1:8000/api/metricas/"))
-        layout.addRow("URL de la API:", self.input_url)
-        
-        self.input_token = QLineEdit()
-        self.input_token.setText(self.settings.value("token", ""))
-        self.input_token.setPlaceholderText("Pega aquí el Token generado en Next.js")
-        layout.addRow("Token de Acceso:", self.input_token)
-        
-        btn_guardar = QPushButton("Guardar y Aplicar")
-        btn_guardar.setStyleSheet("background-color: #2563eb; color: white; padding: 5px; border-radius: 3px;")
-        btn_guardar.clicked.connect(self.guardar)
-        layout.addRow(btn_guardar)
-        
-        self.setLayout(layout)
-        
-    def guardar(self):
-        url = self.input_url.text().strip()
-        token = self.input_token.text().strip()
-        
-        if not url or not token:
-            QMessageBox.warning(self, "Error", "La URL y el Token son obligatorios.")
-            return
-            
-        self.settings.setValue("api_url", url)
-        self.settings.setValue("token", token)
-        
-        # Inyectamos las credenciales al hilo de recolección sin necesidad de reiniciarlo
-        self.parent_app.thread.actualizar_credenciales(url, token)
-        QMessageBox.information(self, "Éxito", "Configuración guardada. El agente usará estas credenciales.")
-        self.close()
-
-
-class VentanaMetricas(QDialog):
-    """Ventana con el historial de las últimas 50 lecturas enviadas al backend."""
-    def __init__(self):
-        super().__init__()
-        self.setWindowTitle("Historial de Recolección")
-        self.resize(400, 400) 
-        
-        layout = QVBoxLayout()
-        self.lista_logs = QListWidget()
-        self.lista_logs.setStyleSheet("""
-            QListWidget {
-                background-color: #1e1e2e;
-                color: #a6accd;
-                font-family: monospace;
-                font-size: 12px;
-                border-radius: 5px;
-                padding: 5px;
-            }
-        """)
-        
-        layout.addWidget(self.lista_logs)
-        self.setLayout(layout)
-
-    def agregar_registro(self, mensaje):
-        hora_actual = datetime.now().strftime("%H:%M:%S")
-        self.lista_logs.insertItem(0, f"[{hora_actual}] {mensaje}")
-        if self.lista_logs.count() > 50:
-            self.lista_logs.takeItem(50)
-
-
-class RecolectorThread(QThread):
-    """Hilo secundario que recopila métricas de hardware cada 5 segundos y las envía al backend."""
-    nuevo_log = pyqtSignal(str) 
-
-    def __init__(self):
-        super().__init__()
-        self.is_running = True
-        self.is_paused = False
-        
-        self.settings = QSettings("MiTFG", "AgenteMonitorizacion")
-        self.url = self.settings.value("api_url", "http://127.0.0.1:8000/api/metricas/")
-        self.token = self.settings.value("token", "")
-        
-        # Caché para cálculos de tamaño de carpetas pesadas (recalculados cada 5 minutos)
-        self.ultimo_calculo_disco = 0.0
-        self.cached_os_gb = 0.0
-        self.cached_logs_gb = 0.0
-        self.cached_db_gb = 0.0
-
-    def actualizar_credenciales(self, url, token):
-        self.url = url
-        self.token = token
-
-    def run(self):
-        self.nuevo_log.emit("Iniciando servicio de recolección...")
-        while self.is_running:
-            if not self.token:
-                self.nuevo_log.emit("⚠ Falta el Token. Ve a Configuración.")
-                time.sleep(5)
+def tamano_carpeta_gb(ruta: str) -> float:
+    """Tamaño de una carpeta en GB. Los ficheros sin permiso de lectura se ignoran."""
+    total = 0
+    for directorio, _, ficheros in os.walk(ruta):
+        for nombre in ficheros:
+            try:
+                ruta_fichero = os.path.join(directorio, nombre)
+                if not os.path.islink(ruta_fichero):
+                    total += os.path.getsize(ruta_fichero)
+            except OSError:
                 continue
-
-            if not self.is_paused:
-                try:
-                    cpu = psutil.cpu_percent(interval=1)
-                    ram_mb = psutil.virtual_memory().used / (1024 * 1024)
-                    
-                    # Recalcular tamaños de carpetas del SO solo cada 5 minutos
-                    # porque os.walk() es costoso en directorios grandes (ej. C:\Windows)
-                    ahora_ts = time.time()
-                    if ahora_ts - self.ultimo_calculo_disco > 300:
-                        if platform.system().lower() == "windows":
-                            self.cached_os_gb = obtener_tamano_carpeta_gb("C:\\Windows")
-                            self.cached_logs_gb = obtener_tamano_carpeta_gb("C:\\Windows\\System32\\winevt\\Logs")
-                            self.cached_db_gb = 0.0
-                        else:
-                            self.cached_os_gb = obtener_tamano_carpeta_gb("/usr")
-                            self.cached_logs_gb = obtener_tamano_carpeta_gb("/var/log")
-                            self.cached_db_gb = obtener_tamano_carpeta_gb("/var/lib/postgresql")
-                        self.ultimo_calculo_disco = ahora_ts
-
-                    discos = []
-                    particiones = psutil.disk_partitions(all=False)
-                    for part in particiones:
-                        if 'cdrom' in part.opts or part.fstype == '':
-                            continue
-                        # Excluir disqueteras antiguas (A:/B:) que aún aparecen en algunos equipos Windows
-                        if platform.system().lower() == "windows" and part.device.startswith(('A:', 'B:')):
-                            continue
-                        
-                        try:
-                            uso = psutil.disk_usage(part.mountpoint)
-                            
-                            es_principal = False
-                            if platform.system().lower() == "windows":
-                                es_principal = part.mountpoint.upper().startswith('C:')
-                            else:
-                                es_principal = part.mountpoint == '/'
-                                
-                            if es_principal:
-                                t_os = self.cached_os_gb
-                                t_logs = self.cached_logs_gb
-                                t_db = self.cached_db_gb
-                            else:
-                                t_os = 0.0
-                                t_logs = 0.0
-                                t_db = 0.0
-                                
-                            discos.append({
-                                "device": part.mountpoint,
-                                "usage_pct": round(uso.percent, 2),
-                                "free_gb": round(uso.free / (1024**3), 2),
-                                "os_gb": t_os,
-                                "logs_gb": t_logs,
-                                "db_gb": t_db
-                            })
-                        except Exception:
-                            continue
-
-                    disco_principal = next((d for d in discos if d["device"] == ('C:\\' if platform.system().lower() == "windows" else '/')), discos[0] if discos else None)
-                    
-                    latencia = medir_latencia(HOST_PING)
-                    
-                    payload = {
-                        "cpu_usage_pct": round(cpu, 2),
-                        "ram_usage_mb": round(ram_mb, 2),
-                        "disk_usage_pct": disco_principal["usage_pct"] if disco_principal else 0.0,
-                        "disk_os_gb": disco_principal["os_gb"] if disco_principal else 0.0,
-                        "disk_db_gb": disco_principal["db_gb"] if disco_principal else 0.0,
-                        "disk_logs_gb": disco_principal["logs_gb"] if disco_principal else 0.0,
-                        "disk_free_gb": disco_principal["free_gb"] if disco_principal else 0.0,
-                        "network_latency_ms": latencia,
-                        "discos_json": discos
-                    }
-                    
-                    headers = {
-                        "x-server-token": self.token,
-                        "Content-Type": "application/json"
-                    }
-                    
-                    response = requests.post(self.url, json=payload, headers=headers)
-                    if response.status_code == 201:
-                        lib_gb = disco_principal["free_gb"] if disco_principal else 0.0
-                        self.nuevo_log.emit(f"OK | CPU: {cpu}% | RAM: {ram_mb:.0f}MB | DiscoLibre: {lib_gb}GB")
-                    else:
-                        self.nuevo_log.emit(f"ERROR 422 | {response.text}")                     
-                except Exception as e:
-                    self.nuevo_log.emit(f"ERROR | Excepción: {e}")
-            
-            # Espera fragmentada en intervalos de 1s para responder rápidamente a detener_por_completo()
-            for _ in range(5):
-                if not self.is_running:
-                    break
-                time.sleep(1)
-
-    def detener_por_completo(self):
-        self.is_running = False
-
-    def pausar(self):
-        self.is_paused = True
-        self.nuevo_log.emit("--- RECOLECCIÓN PAUSADA ---")
-
-    def reanudar(self):
-        self.is_paused = False
-        self.nuevo_log.emit("--- RECOLECCIÓN REANUDADA ---")
+    return round(total / 1024**3, 2)
 
 
-class AgenteTrayApp:
-    """Aplicación de bandeja del sistema que gestiona la interfaz del agente recolector."""
+class CacheCarpetas:
+    """
+    Calcula en un hilo aparte el tamaño de las carpetas del sistema, logs y base de datos.
+    Recorrer C:\\Windows puede tardar minutos: hacerlo en el bucle principal dejaba de
+    enviar métricas y el servidor aparecía Offline cada 5 minutos.
+    """
+
     def __init__(self):
-        self.app = QApplication(sys.argv)
-        self.app.setQuitOnLastWindowClosed(False)
-        
-        self.thread = RecolectorThread()
-        self.ventana_logs = VentanaMetricas()
-        self.ventana_config = VentanaConfiguracion(self)
-        
-        self.thread.nuevo_log.connect(self.ventana_logs.agregar_registro)
-        
-        self.tray_icon = QSystemTrayIcon()
-        icono_defecto = self.app.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
-        self.tray_icon.setIcon(icono_defecto)
-        self.tray_icon.setToolTip("Agente de Monitorización")
-        
-        self.menu = QMenu()
-        
-        self.accion_configurar = QAction("⚙ Configurar Agente")
-        self.accion_configurar.triggered.connect(self.mostrar_config)
-        
-        self.accion_ver_metricas = QAction("📊 Ver historial (Logs)")
-        self.accion_ver_metricas.triggered.connect(self.mostrar_logs)
-        
-        self.accion_iniciar = QAction("▶ Iniciar Recolección")
-        self.accion_iniciar.triggered.connect(self.iniciar)
-        
-        self.accion_parar = QAction("⏸ Parar Recolección")
-        self.accion_parar.triggered.connect(self.parar)
-        self.accion_parar.setEnabled(False)
-        
-        self.accion_salir = QAction("✖ Salir")
-        self.accion_salir.triggered.connect(self.salir)
-        
-        self.menu.addAction(self.accion_configurar)
-        self.menu.addAction(self.accion_ver_metricas)
-        self.menu.addSeparator()
-        self.menu.addAction(self.accion_iniciar)
-        self.menu.addAction(self.accion_parar)
-        self.menu.addSeparator()
-        self.menu.addAction(self.accion_salir)
-        
-        self.tray_icon.setContextMenu(self.menu)
-        self.tray_icon.show()
-
-    def mostrar_config(self):
-        self.ventana_config.show()
-        self.ventana_config.activateWindow()
-
-    def mostrar_logs(self):
-        self.ventana_logs.show()
-        self.ventana_logs.activateWindow()
+        self.valores = {"os_gb": 0.0, "logs_gb": 0.0, "db_gb": 0.0}
+        self._parar = threading.Event()
+        self._hilo = threading.Thread(target=self._bucle, name="tamano-carpetas", daemon=True)
 
     def iniciar(self):
-        if not self.thread.isRunning():
-            self.thread.start()
+        if not self._hilo.is_alive():
+            self._hilo.start()
+
+    def detener(self):
+        self._parar.set()
+
+    def _bucle(self):
+        if ES_WINDOWS:
+            rutas = {"os_gb": "C:\\Windows", "logs_gb": "C:\\Windows\\System32\\winevt\\Logs", "db_gb": None}
         else:
-            self.thread.reanudar()
-            
-        self.accion_iniciar.setEnabled(False)
-        self.accion_parar.setEnabled(True)
+            rutas = {"os_gb": "/usr", "logs_gb": "/var/log", "db_gb": "/var/lib/postgresql"}
+        while not self._parar.is_set():
+            self.valores = {
+                clave: tamano_carpeta_gb(ruta) if ruta and os.path.isdir(ruta) else 0.0
+                for clave, ruta in rutas.items()
+            }
+            self._parar.wait(INTERVALO_CARPETAS_SEGUNDOS)
 
-    def parar(self):
-        self.thread.pausar()
-        self.accion_iniciar.setEnabled(True)
-        self.accion_parar.setEnabled(False)
 
-    def salir(self):
-        self.thread.detener_por_completo()
-        if self.thread.isRunning():
-            self.thread.wait()
-        self.ventana_logs.close()
-        self.ventana_config.close()
-        self.tray_icon.hide()
-        self.app.quit()
+def recolectar_metricas(carpetas: CacheCarpetas) -> dict:
+    """Toma una lectura del equipo con el formato que espera POST /api/metricas/."""
+    tiempo = datetime.now(timezone.utc)
+    cpu = psutil.cpu_percent(interval=1)
+    memoria = psutil.virtual_memory()
+    # Memoria realmente ocupada (sin contar la caché de disco, que el sistema libera si hace falta)
+    ram_usada_mb = (memoria.total - memoria.available) / 1024**2
 
-    def ejecutar(self):
-        sys.exit(self.app.exec())
+    discos = []
+    for particion in psutil.disk_partitions(all=False):
+        if "cdrom" in particion.opts or particion.fstype == "":
+            continue
+        # Disqueteras antiguas (A:/B:) que aún aparecen en algunos equipos Windows
+        if ES_WINDOWS and particion.device.startswith(("A:", "B:")):
+            continue
+        try:
+            uso = psutil.disk_usage(particion.mountpoint)
+        except OSError:
+            continue
+        principal = particion.mountpoint.upper().startswith("C:") if ES_WINDOWS else particion.mountpoint == "/"
+        desglose = carpetas.valores if principal else {"os_gb": 0.0, "logs_gb": 0.0, "db_gb": 0.0}
+        discos.append({
+            "device": particion.mountpoint,
+            "usage_pct": round(uso.percent, 2),
+            "free_gb": round(uso.free / 1024**3, 2),
+            **desglose,
+        })
+
+    raiz = "C:\\" if ES_WINDOWS else "/"
+    principal = next((d for d in discos if d["device"] == raiz), discos[0] if discos else None)
+
+    return {
+        "cpu_usage_pct": round(cpu, 2),
+        "ram_usage_mb": round(ram_usada_mb, 2),
+        # Con el total el backend calcula el % de RAM, que es lo que se compara con el umbral
+        "ram_total_mb": round(memoria.total / 1024**2, 2),
+        "disk_usage_pct": principal["usage_pct"] if principal else 0.0,
+        "disk_os_gb": principal["os_gb"] if principal else 0.0,
+        "disk_db_gb": principal["db_gb"] if principal else 0.0,
+        "disk_logs_gb": principal["logs_gb"] if principal else 0.0,
+        "disk_free_gb": principal["free_gb"] if principal else 0.0,
+        "network_latency_ms": medir_latencia(HOST_PING),
+        "discos_json": discos,
+        "tiempo": tiempo.isoformat(),
+    }
+
+
+def mensaje_de_error(respuesta: requests.Response) -> str:
+    """Extrae el motivo legible de una respuesta de error de FastAPI."""
+    try:
+        detalle = respuesta.json().get("detail")
+    except ValueError:
+        detalle = None
+    if isinstance(detalle, list):  # Errores de validación (422)
+        detalle = "; ".join(
+            f"{'.'.join(str(p) for p in e.get('loc', [])[1:])}: {e.get('msg', '')}" for e in detalle if isinstance(e, dict)
+        )
+    if not detalle:
+        detalle = respuesta.text[:200] or respuesta.reason
+    return f"HTTP {respuesta.status_code} | {detalle}"
+
+
+# --------------------------------------------------------------------------------------
+# Núcleo del agente (compartido por los dos modos)
+# --------------------------------------------------------------------------------------
+
+ENVIADA, REINTENTAR, DESCARTAR = "enviada", "reintentar", "descartar"
+
+
+class Agente:
+    """Recoge y envía las métricas. `registrar` recibe cada mensaje para mostrarlo."""
+
+    def __init__(self, url: str, token: str, registrar=print):
+        self._credenciales = (normalizar_url(url), (token or "").strip())
+        self.registrar = registrar
+        self.pendientes: deque[dict] = deque(maxlen=MAX_PENDIENTES)
+        self.carpetas = CacheCarpetas()
+        self.sesion = requests.Session()
+        self.sesion.headers["User-Agent"] = f"smi-agente/{platform.system().lower()}"
+
+    @property
+    def configurado(self) -> bool:
+        url, token = self._credenciales
+        return bool(url and token)
+
+    def actualizar_credenciales(self, url: str, token: str):
+        token = (token or "").strip()
+        if token != self._credenciales[1] and self.pendientes:
+            # Las lecturas guardadas pertenecen al servidor del token anterior
+            self.registrar(f"Token cambiado: se descartan {len(self.pendientes)} lecturas pendientes del anterior.")
+            self.pendientes.clear()
+        self._credenciales = (normalizar_url(url), token)
+
+    def _enviar(self, lectura: dict, con_tiempo: bool) -> tuple[str, str]:
+        url, token = self._credenciales
+        cuerpo = dict(lectura)
+        if not con_tiempo:
+            # Lectura en directo: el backend le pone su propia hora (evita relojes desajustados)
+            cuerpo.pop("tiempo", None)
+        try:
+            # Sin seguir redirecciones: requests convierte un POST redirigido (301/302) en GET y se pierde la lectura
+            respuesta = self.sesion.post(url, json=cuerpo, headers={"x-server-token": token},
+                                         timeout=TIMEOUT_PETICION, allow_redirects=False)
+        except requests.Timeout:
+            return REINTENTAR, "el backend no responde (tiempo de espera agotado)"
+        except requests.ConnectionError:
+            return REINTENTAR, f"no se puede conectar con {urlsplit(url).netloc}"
+        except requests.RequestException as error:
+            return DESCARTAR, f"petición no válida: {error}"
+
+        if respuesta.status_code == 201:
+            return ENVIADA, ""
+        if respuesta.is_redirect:
+            return DESCARTAR, f"la URL redirige a {respuesta.headers.get('location')}: configura esa dirección"
+        if respuesta.status_code == 401:
+            return DESCARTAR, "token no válido o servidor eliminado. Copia el token desde el panel."
+        if respuesta.status_code == 404:
+            return DESCARTAR, f"la URL no es la de la API ({url})"
+        if respuesta.status_code >= 500 or respuesta.status_code == 429:
+            return REINTENTAR, mensaje_de_error(respuesta)
+        return DESCARTAR, mensaje_de_error(respuesta)
+
+    def ciclo(self):
+        """Una iteración: lee las métricas, las envía y reenvía las pendientes."""
+        if not self.configurado:
+            self.registrar("⚠ Falta la URL o el token. Abre «Configurar Agente».")
+            return
+
+        lectura = recolectar_metricas(self.carpetas)
+        resultado, motivo = self._enviar(lectura, con_tiempo=False)
+
+        if resultado == REINTENTAR:
+            self.pendientes.append(lectura)
+            self.registrar(f"SIN CONEXIÓN | {motivo} | {len(self.pendientes)} lecturas guardadas para reenviar")
+            return
+        if resultado == DESCARTAR:
+            self.registrar(f"ERROR | {motivo}")
+            return
+
+        reenviadas = 0
+        while self.pendientes and reenviadas < REENVIOS_POR_CICLO:
+            resultado_pendiente, motivo = self._enviar(self.pendientes[0], con_tiempo=True)
+            if resultado_pendiente == REINTENTAR:
+                break
+            self.pendientes.popleft()  # Enviada, o rechazada definitivamente
+            if resultado_pendiente == ENVIADA:
+                reenviadas += 1
+
+        ram_pct = lectura["ram_usage_mb"] / lectura["ram_total_mb"] * 100 if lectura["ram_total_mb"] else 0
+        latencia = lectura["network_latency_ms"]
+        texto = (
+            f"OK | CPU {lectura['cpu_usage_pct']}% | RAM {ram_pct:.1f}% | "
+            f"Disco {lectura['disk_usage_pct']}% | Latencia {'—' if latencia is None else f'{latencia} ms'}"
+        )
+        if reenviadas:
+            texto += f" | {reenviadas} pendientes reenviadas"
+            if self.pendientes:
+                texto += f" (quedan {len(self.pendientes)})"
+        self.registrar(texto)
+
+    def bucle(self, parar: threading.Event, pausado: threading.Event | None = None):
+        """Ejecuta ciclos cada INTERVALO_SEGUNDOS hasta que se active `parar`."""
+        self.carpetas.iniciar()
+        while not parar.is_set():
+            inicio = time.monotonic()
+            if not (pausado and pausado.is_set()):
+                try:
+                    self.ciclo()
+                except Exception as error:  # Un fallo inesperado no debe matar el agente
+                    self.registrar(f"ERROR | {type(error).__name__}: {error}")
+            parar.wait(max(0.5, INTERVALO_SEGUNDOS - (time.monotonic() - inicio)))
+        self.carpetas.detener()
+
+
+# --------------------------------------------------------------------------------------
+# Arranque con el sistema
+# --------------------------------------------------------------------------------------
+
+def _comando_arranque() -> list[str]:
+    if getattr(sys, "frozen", False):  # Ejecutable de PyInstaller
+        return [sys.executable]
+    return [sys.executable, os.path.abspath(__file__)]
+
+
+def _ruta_autostart_linux() -> str:
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "autostart", "smi-agente.desktop")
+
+
+def arranque_activado() -> bool:
+    if ES_WINDOWS:
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as clave:
+                winreg.QueryValueEx(clave, "SMIAgente")
+                return True
+        except OSError:
+            return False
+    return os.path.isfile(_ruta_autostart_linux())
+
+
+def configurar_arranque(activar: bool):
+    """Registra o quita el agente del inicio de sesión (registro en Windows, XDG en Linux)."""
+    comando = _comando_arranque()
+    if ES_WINDOWS:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as clave:
+            if activar:
+                winreg.SetValueEx(clave, "SMIAgente", 0, winreg.REG_SZ, subprocess.list2cmdline(comando))
+            else:
+                try:
+                    winreg.DeleteValue(clave, "SMIAgente")
+                except FileNotFoundError:
+                    pass
+        return
+
+    ruta = _ruta_autostart_linux()
+    if not activar:
+        if os.path.exists(ruta):
+            os.remove(ruta)
+        return
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    exec_linea = " ".join(f'"{parte}"' if " " in parte else parte for parte in comando)
+    with open(ruta, "w", encoding="utf-8") as fichero:
+        fichero.write(
+            "[Desktop Entry]\nType=Application\n"
+            f"Name={NOMBRE}\nComment=Envía las métricas de este equipo a SMI\n"
+            f"Exec={exec_linea}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        )
+
+
+# --------------------------------------------------------------------------------------
+# Modo sin interfaz
+# --------------------------------------------------------------------------------------
+
+def _credenciales_guardadas() -> tuple[str, str]:
+    """Lee la configuración guardada por el modo con interfaz, si PyQt6 está instalado."""
+    try:
+        from PyQt6.QtCore import QSettings
+    except ImportError:
+        return "", ""
+    ajustes = QSettings(ORGANIZACION_QSETTINGS, APLICACION_QSETTINGS)
+    return str(ajustes.value("api_url", "") or ""), str(ajustes.value("token", "") or "")
+
+
+def ejecutar_sin_interfaz(argumentos) -> int:
+    def registrar(mensaje: str):
+        print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {mensaje}", flush=True)
+
+    url = argumentos.url or os.environ.get("SMI_API_URL", "")
+    token = argumentos.token or os.environ.get("SMI_TOKEN", "")
+    if not (url and token):
+        url_guardada, token_guardado = _credenciales_guardadas()
+        url, token = url or url_guardada, token or token_guardado
+    if not (url and token):
+        registrar("Faltan la URL o el token: usa --url y --token, o SMI_API_URL y SMI_TOKEN.")
+        return 2
+
+    agente = Agente(url, token, registrar)
+    parar = threading.Event()
+    # systemd detiene los servicios con SIGTERM; Ctrl+C envía SIGINT
+    for senal in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(senal, lambda *_: parar.set())
+
+    registrar(f"{NOMBRE} sin interfaz. Enviando a {normalizar_url(url)} cada {INTERVALO_SEGUNDOS} s.")
+    agente.bucle(parar)
+    registrar("Agente detenido.")
+    return 0
+
+
+# --------------------------------------------------------------------------------------
+# Modo con interfaz (bandeja del sistema)
+# --------------------------------------------------------------------------------------
+
+def ejecutar_con_interfaz() -> int:
+    # Importación diferida: el modo sin interfaz no necesita PyQt6
+    from PyQt6.QtCore import QSettings, QThread, pyqtSignal
+    from PyQt6.QtGui import QAction
+    from PyQt6.QtWidgets import (QApplication, QDialog, QFormLayout, QLabel, QLineEdit, QListWidget, QMenu,
+                                 QMessageBox, QPushButton, QStyle, QSystemTrayIcon, QVBoxLayout)
+
+    def proteger_fichero_ajustes(ajustes: QSettings):
+        """En Linux/macOS el token se guarda en un fichero de texto: solo lo puede leer su dueño."""
+        ruta = ajustes.fileName()
+        if not ES_WINDOWS and os.path.isfile(ruta):
+            try:
+                os.chmod(ruta, stat.S_IRUSR | stat.S_IWUSR)
+            except OSError:
+                pass
+
+    class VentanaConfiguracion(QDialog):
+        """Diálogo para configurar la URL del backend y el token del servidor."""
+
+        def __init__(self, aplicacion):
+            super().__init__()
+            self.aplicacion = aplicacion
+            self.setWindowTitle("Configuración del Agente")
+            self.ajustes = aplicacion.ajustes
+
+            layout = QFormLayout()
+            self.input_url = QLineEdit(str(self.ajustes.value("api_url", "") or ""))
+            self.input_url.setPlaceholderText("https://tu-backend.com/api/metricas/")
+            layout.addRow("URL de la API:", self.input_url)
+
+            self.input_token = QLineEdit(str(self.ajustes.value("token", "") or ""))
+            self.input_token.setPlaceholderText("Token que muestra el panel al registrar el servidor")
+            self.input_token.setEchoMode(QLineEdit.EchoMode.Password)
+            layout.addRow("Token de Acceso:", self.input_token)
+
+            ayuda = QLabel("Copia los dos valores desde el panel: Servidores → Añadir Servidor.")
+            ayuda.setStyleSheet("color: gray; font-size: 11px;")
+            layout.addRow(ayuda)
+
+            boton = QPushButton("Guardar y Aplicar")
+            boton.setStyleSheet("background-color: #2563eb; color: white; padding: 5px; border-radius: 3px;")
+            boton.clicked.connect(self.guardar)
+            layout.addRow(boton)
+            self.setLayout(layout)
+
+            # Tamaño fijo: los gestores de ventanas en mosaico (Hyprland, Sway, i3...) muestran
+            # flotando y centradas las ventanas de tamaño fijo, en lugar de ocupar toda la pantalla
+            self.setFixedSize(460, self.sizeHint().height())
+
+        def guardar(self):
+            url = normalizar_url(self.input_url.text())
+            token = self.input_token.text().strip()
+            if not url or not token:
+                QMessageBox.warning(self, "Faltan datos", "La URL y el token son obligatorios.")
+                return
+
+            self.ajustes.setValue("api_url", url)
+            self.ajustes.setValue("token", token)
+            self.ajustes.sync()
+            proteger_fichero_ajustes(self.ajustes)
+            self.input_url.setText(url)
+
+            # Se aplican al hilo de recolección sin reiniciarlo
+            self.aplicacion.agente.actualizar_credenciales(url, token)
+            QMessageBox.information(self, "Guardado", f"Configuración guardada.\nLas métricas se enviarán a:\n{url}")
+            self.close()
+            if not self.aplicacion.recolectando:
+                self.aplicacion.iniciar()
+
+    class VentanaHistorial(QDialog):
+        """Últimos 50 mensajes del agente."""
+
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("Historial de Recolección")
+            # Tamaño fijo para que en gestores en mosaico se muestre como ventana flotante
+            self.setFixedSize(560, 400)
+            layout = QVBoxLayout()
+            self.lista = QListWidget()
+            self.lista.setStyleSheet(
+                "QListWidget { background-color: #1e1e2e; color: #a6accd; font-family: monospace;"
+                " font-size: 12px; border-radius: 5px; padding: 5px; }"
+            )
+            layout.addWidget(self.lista)
+            self.setLayout(layout)
+
+        def agregar(self, mensaje: str):
+            self.lista.insertItem(0, f"[{datetime.now():%H:%M:%S}] {mensaje}")
+            if self.lista.count() > 50:
+                self.lista.takeItem(50)
+
+    class HiloRecolector(QThread):
+        """Ejecuta el bucle del agente fuera del hilo de la interfaz."""
+        nuevo_mensaje = pyqtSignal(str)
+
+        def __init__(self, agente: Agente):
+            super().__init__()
+            self.agente = agente
+            self.parar = threading.Event()
+            self.pausado = threading.Event()
+            # Los mensajes del núcleo llegan a la interfaz a través de una señal de Qt
+            agente.registrar = self.nuevo_mensaje.emit
+
+        def run(self):
+            self.nuevo_mensaje.emit("Servicio de recolección iniciado.")
+            self.agente.bucle(self.parar, self.pausado)
+
+    class AplicacionBandeja:
+        def __init__(self):
+            self.app = QApplication(sys.argv)
+            self.app.setApplicationName(NOMBRE)
+            self.ajustes = QSettings(ORGANIZACION_QSETTINGS, APLICACION_QSETTINGS)
+            proteger_fichero_ajustes(self.ajustes)
+
+            self.agente = Agente(str(self.ajustes.value("api_url", "") or ""), str(self.ajustes.value("token", "") or ""))
+            self.hilo = HiloRecolector(self.agente)
+            self.recolectando = False
+
+            self.ventana_historial = VentanaHistorial()
+            self.ventana_config = VentanaConfiguracion(self)
+            self.hilo.nuevo_mensaje.connect(self.ventana_historial.agregar)
+            self.hilo.nuevo_mensaje.connect(self.actualizar_estado)
+
+            self.icono = QSystemTrayIcon(self.app.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon))
+            self.icono.setToolTip(NOMBRE)
+            self.menu = QMenu()
+
+            def accion(texto, funcion, marcable=False, marcada=False):
+                elemento = QAction(texto, self.menu)
+                elemento.setCheckable(marcable)
+                elemento.setChecked(marcada)
+                (elemento.toggled if marcable else elemento.triggered).connect(funcion)
+                self.menu.addAction(elemento)
+                return elemento
+
+            self.accion_estado = accion("Detenido", lambda: None)
+            self.accion_estado.setEnabled(False)
+            self.menu.addSeparator()
+            accion("⚙ Configurar Agente", self.mostrar_config)
+            accion("📊 Ver historial", self.mostrar_historial)
+            self.menu.addSeparator()
+            self.accion_iniciar = accion("▶ Iniciar recolección", self.iniciar)
+            self.accion_parar = accion("⏸ Pausar recolección", self.parar)
+            self.accion_parar.setEnabled(False)
+            self.menu.addSeparator()
+            accion("Empezar a recoger al abrir el agente", self.cambiar_auto_iniciar, True,
+                   self.ajustes.value("auto_iniciar", True, type=bool))
+            accion("Abrir el agente al iniciar sesión", self.cambiar_arranque, True, arranque_activado())
+            self.menu.addSeparator()
+            accion("✖ Salir", self.salir)
+
+            self.icono.setContextMenu(self.menu)
+
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                self.icono.show()
+            else:
+                # Sin bandeja del sistema (algunos escritorios Wayland): el historial hace de ventana principal
+                self.app.setQuitOnLastWindowClosed(True)
+                self.mostrar_historial()
+                self.ventana_historial.agregar("No hay bandeja del sistema: cierra esta ventana para salir del agente.")
+
+            if not self.agente.configurado:
+                self.mostrar_config()
+            elif self.ajustes.value("auto_iniciar", True, type=bool):
+                self.iniciar()
+
+        def actualizar_estado(self, mensaje: str):
+            estado = mensaje.split(" | ")[0][:40]
+            if self.hilo.pausado.is_set():
+                estado = "Pausado"
+            self.accion_estado.setText(f"Estado: {estado}")
+            self.icono.setToolTip(f"{NOMBRE} - {estado}")
+
+        def mostrar_config(self):
+            self.ventana_config.show()
+            self.ventana_config.activateWindow()
+
+        def mostrar_historial(self):
+            self.ventana_historial.show()
+            self.ventana_historial.activateWindow()
+
+        def iniciar(self):
+            self.hilo.pausado.clear()
+            if not self.hilo.isRunning():
+                self.hilo.start()
+            else:
+                self.hilo.nuevo_mensaje.emit("--- RECOLECCIÓN REANUDADA ---")
+            self.recolectando = True
+            self.accion_iniciar.setEnabled(False)
+            self.accion_parar.setEnabled(True)
+
+        def parar(self):
+            self.hilo.pausado.set()
+            self.hilo.nuevo_mensaje.emit("--- RECOLECCIÓN PAUSADA ---")
+            self.recolectando = False
+            self.accion_iniciar.setEnabled(True)
+            self.accion_parar.setEnabled(False)
+
+        def cambiar_auto_iniciar(self, activo: bool):
+            self.ajustes.setValue("auto_iniciar", activo)
+
+        def cambiar_arranque(self, activo: bool):
+            try:
+                configurar_arranque(activo)
+            except OSError as error:
+                QMessageBox.warning(None, NOMBRE, f"No se pudo cambiar el arranque automático:\n{error}")
+
+        def salir(self):
+            self.hilo.parar.set()
+            if self.hilo.isRunning():
+                self.hilo.wait(10000)
+            self.ventana_historial.close()
+            self.ventana_config.close()
+            self.icono.hide()
+            self.app.quit()
+
+        def ejecutar(self) -> int:
+            return self.app.exec()
+
+    return AplicacionBandeja().ejecutar()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=f"{NOMBRE}: envía las métricas de este equipo al backend de SMI.")
+    parser.add_argument("--sin-interfaz", action="store_true", help="ejecuta sin bandeja del sistema (servidores, systemd)")
+    parser.add_argument("--url", help="URL de la API (o variable SMI_API_URL)")
+    parser.add_argument("--token", help="token del servidor (o variable SMI_TOKEN)")
+    argumentos = parser.parse_args()
+
+    if argumentos.sin_interfaz:
+        return ejecutar_sin_interfaz(argumentos)
+    return ejecutar_con_interfaz()
 
 
 if __name__ == "__main__":
-    app = AgenteTrayApp()
-    app.ejecutar()
+    sys.exit(main())

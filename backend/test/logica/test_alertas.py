@@ -11,13 +11,13 @@ from app.services.motor_alertas import detectar_incidencias, evaluar_umbrales_y_
 
 
 def lectura(**valores) -> dict:
-    base = {"cpu_usage_pct": 10.0, "ram_usage_mb": 1000.0, "disk_usage_pct": 20.0, "network_latency_ms": 15.0}
+    base = {"cpu_usage_pct": 10.0, "ram_usage_mb": 1000.0, "ram_total_mb": 8000.0, "disk_usage_pct": 20.0, "network_latency_ms": 15.0}
     base.update(valores)
     return base
 
 
 def servidor_con_umbrales(**umbrales) -> Servidor:
-    valores = {"umbral_cpu": 90.0, "umbral_ram": 16000.0, "umbral_disco": 90.0, "umbral_red": 500.0}
+    valores = {"umbral_cpu": 90.0, "umbral_ram": 90.0, "umbral_disco": 90.0, "umbral_red": 500.0}
     valores.update(umbrales)
     return Servidor(nombre="SRV", ip_direccion="10.0.0.1", token_auth="hash", **valores)
 
@@ -38,10 +38,29 @@ def test_lectura_sana_no_genera_incidencias():
 def test_detecta_todas_las_metricas_que_superan_el_umbral():
     """Regresión del if/elif: una CPU alta ocultaba las alertas de RAM, disco y red."""
     incidencias = detectar_incidencias(
-        lectura(cpu_usage_pct=99, ram_usage_mb=20000, disk_usage_pct=95, network_latency_ms=800),
+        lectura(cpu_usage_pct=99, ram_usage_mb=7600, disk_usage_pct=95, network_latency_ms=800),
         servidor_con_umbrales(),
     )
     assert [c for c, _ in incidencias] == ["cpu", "ram", "disco", "red"]
+
+
+def test_umbral_de_ram_es_un_porcentaje_de_la_ram_total():
+    # 7.000 MB son el 87,5 % de 8 GB: no supera el 90 %...
+    assert detectar_incidencias(lectura(ram_usage_mb=7000, ram_total_mb=8000), servidor_con_umbrales()) == []
+    # ...pero los mismos 7.000 MB son el 95 % de una máquina de 7.368 MB
+    incidencias = detectar_incidencias(lectura(ram_usage_mb=7000, ram_total_mb=7368), servidor_con_umbrales())
+    assert [c for c, _ in incidencias] == ["ram"]
+    assert "95.01%" in incidencias[0][1]
+
+
+def test_sin_ram_total_no_se_evalua_la_ram():
+    """Agentes antiguos no envían la RAM total: no se puede calcular el % y no se alerta."""
+    assert detectar_incidencias(lectura(ram_usage_mb=999999, ram_total_mb=None), servidor_con_umbrales()) == []
+
+
+def test_latencia_nula_no_genera_alerta():
+    """Si el ping falla el agente envía None: no es una latencia de 0 ms ni una alerta."""
+    assert detectar_incidencias(lectura(network_latency_ms=None), servidor_con_umbrales(umbral_red=0)) == []
 
 
 def test_usa_los_umbrales_configurados_en_el_servidor():

@@ -31,8 +31,9 @@ Plataforma integral y escalable para la monitorización en tiempo real de servid
    - [7.3 Conexión del Agente Recolector](#73-conexión-del-agente-recolector)
    - [7.4 Cuadro de Mando y Telemetría](#74-cuadro-de-mando-y-telemetría)
    - [7.5 Configuración de Alertas y Notificaciones](#75-configuración-de-alertas-y-notificaciones)
+   - [7.6 Cuentas y Contraseñas](#76-cuentas-y-contraseñas)
 8. [Variables de Entorno](#8-variables-de-entorno)
-9. [Batería de Pruebas](#9-batería-de-pruebas)
+9. [Pruebas e Integración Continua](#9-pruebas-e-integración-continua)
 10. [Autor](#10-autor)
 
 ---
@@ -50,17 +51,18 @@ El ecosistema conecta tres capas complementarias:
 
 ## 2. Características Principales
 
-- **Telemetría de Hardware en Tiempo Real:** Monitorización de consumo de CPU (%), uso y disponibilidad de memoria RAM (MB/GB), porcentaje general de disco, espacio libre y latencia de red hacia destinos clave mediante sondeo ICMP.
+- **Telemetría de Hardware en Tiempo Real:** Monitorización de consumo de CPU (%), memoria RAM en uso (% sobre la memoria total del equipo), porcentaje general de disco, espacio libre y latencia de red hacia destinos clave mediante sondeo ICMP.
 - **Supervisión de Almacenamiento Granular:** Medición del tamaño de directorios críticos del sistema operativo, motores de bases de datos y carpetas de registros (*logs*).
 - **Arquitectura SaaS Multi-Tenant Estricta:** Aislamiento lógico de empresas mediante identificadores únicos (`UUID`), garantizando la privacidad de los datos entre diferentes organizaciones.
-- **Control de Acceso Basado en Roles (RBAC):** Perfiles diferenciados de Administrador (gestión de servidores, empleados y SMTP) y Operador (supervisión granular de los servidores asignados).
+- **Control de Acceso Basado en Roles (RBAC):** Perfiles diferenciados de Administrador (ve y gestiona todos los servidores, empleados y el SMTP de la empresa) y Técnico (supervisa solo los servidores que se le asignan).
 - **Sistema de Alertas Inteligente:** Detección automática al rebasar umbrales configurables por servidor, con soporte de notificaciones multicanal:
   - Correo electrónico corporativo (configuración SMTP propia por empresa).
   - Webhooks de Discord.
   - Webhooks de Slack.
-- **Agente con Bandeja del Sistema (System Tray):** Aplicación de escritorio desarrollada con PyQt6 que incluye interfaz gráfica minimalista de configuración y opción de empaquetado como ejecutable binario autónomo (`.exe` o binario ELF) mediante PyInstaller.
+- **Agente con Bandeja del Sistema (System Tray):** Aplicación de escritorio desarrollada con PyQt6 que incluye interfaz gráfica minimalista de configuración y opción de empaquetado como ejecutable binario autónomo (`.exe` o binario ELF) mediante PyInstaller. Incluye un **modo sin interfaz** para servidores (instalable como servicio de systemd), arranque automático con la sesión y almacenamiento de las lecturas mientras no hay conexión para reenviarlas después.
 - **Informes Técnicos en PDF:** Generación bajo demanda de reportes consolidados del estado de los servidores para auditorías técnicas.
-- **Históricos Optimizados:** Compatibilidad con *hypertables* y agregaciones continuas en TimescaleDB para consultas temporales ultra-eficientes.
+- **Históricos Optimizados:** Compatibilidad con *hypertables* y agregaciones continuas en TimescaleDB. Las gráficas piden a la base de datos medias por intervalo (15 min, 1 h, 24 h o 7 días) en lugar de descargar lecturas sueltas, y una tarea periódica borra los datos más antiguos que el periodo de retención configurado.
+- **Gestión Segura de Cuentas:** Recuperación de contraseña por correo, cambio de contraseña con cierre del resto de sesiones, límite de intentos de inicio de sesión, contraseñas SMTP cifradas en la base de datos y regeneración del token de un agente.
 
 ---
 
@@ -99,12 +101,16 @@ El ecosistema conecta tres capas complementarias:
 │   ├── src/
 │   │   ├── app/                # Rutas y páginas (Dashboard, Servidores, Alertas, Equipo, etc.)
 │   │   ├── components/         # Componentes visuales reutilizables y gráficas
-│   │   └── services/           # Cliente HTTP y consumo de la API
+│   │   ├── hooks/              # Carga periódica de datos (useCarga)
+│   │   └── services/           # Cliente HTTP, sesión, tipos y consumo de la API
 │   ├── Dockerfile              # Imagen Docker del Frontend
 │   └── package.json            # Dependencias de Node.js
-└── agente/                     # Agente de monitorización de escritorio
-    ├── agente.py               # Lógica de recolección y bandeja de sistema PyQt6
-    └── agente.spec             # Especificación para empaquetado con PyInstaller
+├── agente/                     # Agente de monitorización
+│   ├── agente.py               # Recolección, envío, bandeja del sistema y modo sin interfaz
+│   ├── agente.spec             # Especificación para empaquetado con PyInstaller
+│   ├── requirements.txt        # Dependencias del agente
+│   └── README.md               # Instalación, systemd y arranque automático
+└── .github/workflows/ci.yml    # Integración continua (pruebas, lint y compilación)
 ```
 
 ---
@@ -117,12 +123,12 @@ El ecosistema conecta tres capas complementarias:
 - **Python** (v3.11 o v3.12) y `pip` (para ejecución manual de backend y agente).
 
 ### Consideraciones Especiales
-- **Permisos de Red e ICMP (Ping):** El agente recolector ejecuta una comprobación de latencia mediante comando `ping`. En ciertos entornos Linux protegidos puede requerirse que el usuario cuente con permisos para sockets raw (`setcap cap_net_raw+ep`).
+- **Permisos de Red e ICMP (Ping):** El agente recolector ejecuta una comprobación de latencia mediante comando `ping`. En ciertos entornos Linux protegidos puede requerirse que el usuario cuente con permisos para sockets raw (`setcap cap_net_raw+ep`). Si el ping falla, la latencia se envía vacía (no como 0 ms).
 - **Librerías de Sistema para Compilación:** En sistemas basados en Debian/Ubuntu sin Docker, se requiere instalar dependencias para compilar `psycopg2`:
   ```bash
   sudo apt-get update && sudo apt-get install -y gcc libpq-dev
   ```
-- **Soporte Gráfico para el Agente:** La interfaz de configuración del agente utiliza **PyQt6**. Si se ejecuta en un servidor Linux puramente headless (sin entorno gráfico X11/Wayland), debe ejecutarse configurando las credenciales previamente o en modo servicio.
+- **Soporte Gráfico para el Agente:** La interfaz de configuración del agente utiliza **PyQt6**. En un servidor sin entorno gráfico se usa `python agente.py --sin-interfaz`, que no necesita PyQt6 (ver [agente/README.md](agente/README.md)).
 
 ---
 
@@ -227,12 +233,14 @@ docker run -d --name db_timescale -p 5432:5432 \
    ```
 2. Instala las dependencias requeridas:
    ```bash
-   pip install psutil requests PyQt6
+   pip install -r requirements.txt
    ```
 3. Ejecuta el agente:
    ```bash
-   python agente.py
+   python agente.py                                              # Con icono en la bandeja
+   python agente.py --sin-interfaz --url <URL> --token <TOKEN>   # En servidores sin escritorio
    ```
+   La instalación como servicio de systemd y el arranque automático están en [agente/README.md](agente/README.md).
    *(Opcional)* Para generar el archivo ejecutable binario:
    ```bash
    pyinstaller agente.spec
@@ -260,26 +268,33 @@ La plataforma funciona bajo un modelo multi-inquilino. Para inicializar una nuev
 
 ### 7.2 Alta de Servidores y Token de Autenticación
 1. Una vez dentro del panel, dirígete a la sección **Servidores** y haz clic en **Añadir Servidor**.
-2. Indica el nombre del servidor (p. ej. `Servidor Producción 01`) y su dirección IP.
-3. Copia el **Token de Autenticación** generado. *Nota: Por motivos de seguridad criptográfica, este token se presenta en claro una única vez al crearlo.*
+2. Indica el nombre del servidor (p. ej. `Servidor Producción 01`). La dirección IP es opcional: se detecta sola cuando el agente se conecta.
+3. Copia la **URL de la API** y el **Token de Autenticación** que se muestran. *Nota: Por motivos de seguridad criptográfica, este token se presenta en claro una única vez al crearlo.* Si se pierde o se filtra, el botón de la llave del inventario genera uno nuevo e invalida el anterior, sin perder el histórico.
 
 ### 7.3 Conexión del Agente Recolector
 1. Inicia el agente (`agente.py` o el binario compilado) en la máquina a monitorizar.
-2. Haz clic derecho sobre el icono del agente en la bandeja del sistema (System Tray) y selecciona **Configuración**.
+2. La primera vez se abre la ventana **Configuración del Agente** (después, desde el icono de la bandeja del sistema → **Configurar Agente**).
 3. Introduce:
-   - **URL del Backend:** `http://<IP_DEL_SERVIDOR_BACKEND>:8000` (o el dominio configurado).
-   - **Token de Autenticación:** Pega el token generado en el paso anterior.
-4. Guarda los cambios. El agente comenzará a enviar métricas automáticamente cada pocos segundos y el estado del servidor cambiará a `Online`.
+   - **URL de la API:** la que muestra el panel, p. ej. `http://<IP_DEL_BACKEND>:8000/api/metricas/`. Si pones solo el dominio, el agente completa la ruta.
+   - **Token de Acceso:** pega el token generado en el paso anterior.
+4. Guarda los cambios. El agente comenzará a enviar métricas cada 5 segundos y el servidor pasará a `Online` (pasa a `Offline` si deja de recibir métricas durante 30 segundos).
 
 ### 7.4 Cuadro de Mando y Telemetría
-- En la pestaña **Dashboard**, visualiza métricas consolidadas en tiempo real: evolución de CPU, uso de memoria RAM, gráficas de latencia y desglose de particiones de disco.
-- Utiliza la opción **Descargar Reporte PDF** para generar un resumen técnico del estado del servidor.
+- En la pestaña **Dashboard**, visualiza métricas consolidadas en tiempo real: evolución de CPU, uso de memoria RAM (%), gráficas de latencia y desglose de particiones de disco, de toda la infraestructura o de un servidor concreto, para los últimos 15 minutos, 1 hora, 24 horas o 7 días.
+- En **Servidores**, el botón del documento genera un informe PDF con las medias de las últimas 24 horas y un diagnóstico basado en los umbrales del servidor.
+- En **Alertas** se listan las incidencias pendientes y resueltas, con el servidor que las generó.
 
 ### 7.5 Configuración de Alertas y Notificaciones
-1. En **Servidores**, pulsa en **Configurar Umbrales** para definir los límites deseados (porcentaje máximo de CPU, RAM o disco, y milisegundos de latencia).
+1. En **Servidores**, pulsa en **Configurar Umbrales** para definir los límites deseados (porcentaje máximo de CPU, RAM y disco, y milisegundos de latencia).
 2. En la sección **Ajustes**, configura las vías de notificación:
-   - Servidor SMTP de tu empresa para alertas por correo electrónico.
+   - Servidor SMTP de tu empresa para alertas por correo electrónico (solo administradores; con botón para enviar un correo de prueba). La contraseña se guarda cifrada.
    - URLs de Webhooks de Discord o Slack para recibir avisos instantáneos en tus canales de equipo.
+
+### 7.6 Cuentas y Contraseñas
+- Cada usuario puede cambiar su contraseña en **Ajustes**; al hacerlo se cierran sus sesiones en otros dispositivos.
+- En la pantalla de inicio de sesión, **¿Has olvidado tu contraseña?** envía un enlace válido 30 minutos (requiere SMTP configurado y la variable `FRONTEND_URL`).
+- Un administrador puede asignar una contraseña temporal a un empleado desde **Mi Equipo**.
+- Tras 5 intentos fallidos con el mismo correo (o 20 desde la misma IP) en 15 minutos, el inicio de sesión se bloquea temporalmente.
 
 ---
 
@@ -295,18 +310,28 @@ La configuración se define en un archivo `.env` en la raíz del repositorio (lo
 | `DATABASE_URL` | Cadena de conexión para el backend fuera de Docker (en Docker se construye a partir de `POSTGRES_*`) | `postgresql://db_user:db_password@localhost:5432/app_db` |
 | `ALGORITHM` | Algoritmo de firma de tokens | `HS256` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Tiempo de validez del token de sesión | `30` |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` | SMTP global para alertas (cada empresa puede configurar el suyo) | `smtp.gmail.com` / `587` / vacío / vacío / `alertas@sitem.com` |
-| `NEXT_PUBLIC_API_URL` | URL de la API accesible desde el frontend | `http://localhost:8000` |
+| `RESET_TOKEN_EXPIRE_MINUTES` | Validez del enlace de recuperación de contraseña | `30` |
+| `FRONTEND_URL` | URL pública del panel, usada en el enlace de recuperación de contraseña | `http://localhost:3000` |
+| `CORS_ORIGINS` | Orígenes permitidos, separados por comas (en producción, la URL del panel) | `*` |
+| `LOGIN_MAX_INTENTOS` / `LOGIN_MAX_INTENTOS_IP` / `LOGIN_VENTANA_MINUTOS` | Límite de intentos de inicio de sesión fallidos por correo y por IP | `5` / `20` / `15` |
+| `RETENCION_METRICAS_DIAS` / `RETENCION_ALERTAS_DIAS` | Días que se conservan las métricas y las alertas resueltas (`0` = siempre) | `30` / `90` |
+| `MANTENIMIENTO_AUTOMATICO` / `MANTENIMIENTO_INTERVALO_HORAS` | Limpieza periódica de datos antiguos | `true` / `6` |
+| `SEGUNDOS_PARA_OFFLINE` | Segundos sin métricas para considerar un servidor `Offline` | `30` |
+| `FORWARDED_ALLOW_IPS` | Proxies de los que se acepta `X-Forwarded-For` (IP real del agente) | `*` |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` | SMTP global para alertas (cada empresa puede configurar el suyo) | `smtp.gmail.com` / `587` / vacío / vacío / vacío (= `SMTP_USER`) |
+| `NEXT_PUBLIC_API_URL` | URL de la API accesible desde el frontend (se incrusta al compilar) | `http://localhost:8000` |
 
 ---
 
-## 9. Pruebas
+## 9. Pruebas e Integración Continua
 
 El proyecto incluye pruebas automatizadas con **Pytest** que atacan la API real (FastAPI `TestClient` sobre SQLite en memoria, sin necesidad de PostgreSQL) y pruebas de rendimiento con **Locust**:
 
 - `test/integridad/`: aislamiento multi-tenant (una empresa no puede leer ni modificar recursos de otra).
-- `test/logica/`: motor de alertas (valores límite, detección de varias métricas a la vez, debouncing por categoría).
-- `test/seguridad/`: hash de contraseñas y tokens, roles (RBAC), validación de entradas (webhooks, roles, emails), datos que no deben exponerse y configuración obligatoria de secretos.
+- `test/logica/`: motor de alertas (valores límite, RAM en %, varias métricas a la vez, debouncing por categoría), series agregadas, retención de datos, estado Online/Offline y regeneración de tokens.
+- `test/seguridad/`: hash de contraseñas y tokens, roles (RBAC), validación de entradas, datos que no deben exponerse, configuración obligatoria de secretos, límite de intentos de login, cambio y recuperación de contraseña y cifrado del SMTP.
+
+En cada `push` y *pull request*, GitHub Actions (`.github/workflows/ci.yml`) ejecuta las pruebas del backend con Python 3.12 y comprueba el frontend con ESLint, TypeScript y la compilación de producción.
 
 ```bash
 cd backend

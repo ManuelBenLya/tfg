@@ -5,15 +5,18 @@ import os
 os.environ["SECRET_KEY"] = "clave-de-pruebas-" + "x" * 32
 os.environ["MASTER_SECRET_KEY"] = "maestra-de-pruebas-123"
 os.environ["DATABASE_URL"] = "sqlite://"
+# La limpieza periódica (retención) se prueba llamándola directamente, no en segundo plano
+os.environ["MANTENIMIENTO_AUTOMATICO"] = "false"
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.db.database import Base, get_db
+from app.core.limitador import limitador
 from app.services import motor_alertas
 
 MASTER_KEY = os.environ["MASTER_SECRET_KEY"]
@@ -23,6 +26,14 @@ engine = create_engine(
     connect_args={"check_same_thread": False},
     poolclass=StaticPool,
 )
+
+
+@event.listens_for(engine, "connect")
+def _activar_claves_foraneas(conexion, _):
+    # SQLite no aplica ON DELETE CASCADE salvo que se active (PostgreSQL siempre lo hace)
+    conexion.execute("PRAGMA foreign_keys=ON")
+
+
 # Mismo comportamiento que la sesión real de la app (expire_on_commit=False)
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, expire_on_commit=False)
 
@@ -37,6 +48,14 @@ def db_session():
     finally:
         db.close()
         Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture(autouse=True)
+def limitador_limpio():
+    """El limitador de intentos de login vive en memoria: se vacía entre pruebas."""
+    limitador.reiniciar()
+    yield
+    limitador.reiniciar()
 
 
 @pytest.fixture(scope="function")
@@ -119,6 +138,7 @@ class Api:
         base = {
             "cpu_usage_pct": 10.0,
             "ram_usage_mb": 1000.0,
+            "ram_total_mb": 8000.0,
             "disk_usage_pct": 20.0,
             "network_latency_ms": 15.0,
         }

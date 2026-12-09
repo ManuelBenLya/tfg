@@ -1,0 +1,5 @@
+# Recolección y envío de métricas (suficiente para el modo --sin-interfaz)
+psutil==7.2.2
+requests==2.34.2
+# Icono en la bandeja del sistema (no hace falta en servidores sin escritorio)
+PyQt6==6.12.1

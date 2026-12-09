@@ -6,8 +6,8 @@ WORKDIR /app
 # Copiamos los archivos de dependencias
 COPY package.json package-lock.json* ./
 
-# Instalamos las dependencias
-RUN npm install
+# Instalamos exactamente las versiones del package-lock.json
+RUN npm ci
 
 # Copiamos el resto del código de Next.js
 COPY . .

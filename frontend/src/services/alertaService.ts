@@ -1,15 +1,17 @@
 import api from './api';
+import type { Alerta } from './tipos';
 
-export interface AlertaBackend {
-  id: number;
-  servidor_id: string;
-  mensaje: string;
-  leida: boolean;
-  tiempo: string;
-}
+export type { Alerta } from './tipos';
 
-export const getAlertasPendientes = async (): Promise<AlertaBackend[]> => {
-  const response = await api.get<AlertaBackend[]>('/alertas/pendientes');
+export type EstadoAlerta = 'todas' | 'pendientes' | 'resueltas';
+
+export const getAlertas = async (estado: EstadoAlerta = 'todas', limite = 200): Promise<Alerta[]> => {
+  const response = await api.get<Alerta[]>('/alertas/', { params: { estado, limite } });
+  return response.data;
+};
+
+export const getAlertasPendientes = async (): Promise<Alerta[]> => {
+  const response = await api.get<Alerta[]>('/alertas/pendientes');
   return response.data;
 };
 

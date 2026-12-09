@@ -1,20 +1,25 @@
 import re
-from fastapi import APIRouter, Depends, status, HTTPException
-from sqlalchemy.orm import Session
-from sqlalchemy import func as sa_func
 from typing import List
-from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from app.db.database import get_db
-from app.schemas.servidor import (
-    ServidorCreate, ServidorResponse, ServidorCreadoResponse, UmbralesUpdate,
-    ServidorUpdate, AsignarUsuariosRequest, MensajeResponse
-)
-from app.crud import servidor as crud_servidor
-from app.api.deps import get_current_user, require_admin
-from app.models.models import Usuario, Servidor, MetricaHardware
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user, require_admin
+from app.crud import servidor as crud_servidor
+from app.db.database import get_db
+from app.models.models import Servidor, Usuario
+from app.schemas.servidor import (
+    AsignarUsuariosRequest,
+    MensajeResponse,
+    ServidorCreadoResponse,
+    ServidorCreate,
+    ServidorResponse,
+    ServidorUpdate,
+    TokenRegeneradoResponse,
+    UmbralesUpdate,
+)
 from app.services.pdf_generator import crear_reporte_pdf
 
 
@@ -43,12 +48,15 @@ def get_servidor_permitido(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ) -> Servidor:
-    """Obtiene un servidor verificando que el usuario tiene acceso asignado mediante la tabla intermedia."""
-    servidor = db.query(Servidor).filter(
-        Servidor.id == servidor_id,
-        Servidor.empresa_id == current_user.empresa_id,
-        Servidor.usuarios_con_acceso.any(id=current_user.id)
-    ).first()
+    """
+    Obtiene un servidor que el usuario puede ver: cualquiera de su empresa si es
+    administrador, o uno de sus servidores asignados si es técnico.
+    """
+    servidor = (
+        crud_servidor.query_servidores_visibles(db, current_user)
+        .filter(Servidor.id == servidor_id)
+        .first()
+    )
     if not servidor:
         raise HTTPException(status_code=404, detail="Servidor no encontrado o sin acceso.")
     return servidor
@@ -79,41 +87,33 @@ def listar_servidores(
     current_user: Usuario = Depends(get_current_user)
 ):
     """
-    Devuelve los servidores a los que el usuario tiene acceso asignado
-    y calcula su estado Online/Offline en función de la última métrica recibida.
+    Devuelve los servidores visibles para el usuario (todos los de la empresa si es
+    administrador) con su estado Online/Offline calculado a partir de la última métrica.
     """
-    servidores = current_user.servidores_supervisados
-    
-    if not servidores:
-        return servidores
-    
-    ids = [s.id for s in servidores]
-    
-    # Subquery agrupada para obtener la última métrica de cada servidor en una sola consulta,
-    # evitando el problema N+1 (una query por servidor)
-    ultima_metrica_sub = (
-        db.query(
-            MetricaHardware.servidor_id,
-            sa_func.max(MetricaHardware.tiempo).label("ultimo_tiempo")
-        )
-        .filter(MetricaHardware.servidor_id.in_(ids))
-        .group_by(MetricaHardware.servidor_id)
+    servidores = (
+        crud_servidor.query_servidores_visibles(db, current_user)
+        .order_by(Servidor.nombre)
         .all()
     )
-    
-    mapa_tiempos = {r.servidor_id: r.ultimo_tiempo for r in ultima_metrica_sub}
-    limite_tiempo = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=15)
-    
-    for servidor in servidores:
-        ultimo = mapa_tiempos.get(servidor.id)
-        servidor.estado = "Online" if ultimo and ultimo >= limite_tiempo else "Offline"
-            
-    return servidores
+    return crud_servidor.calcular_estados(db, servidores)
+
+
+@router.post("/{servidor_id}/regenerar-token", response_model=TokenRegeneradoResponse)
+def regenerar_token_servidor(
+    db: Session = Depends(get_db),
+    servidor: Servidor = Depends(get_servidor_admin)
+):
+    """
+    Genera un token nuevo para el agente del servidor e invalida el anterior.
+    Útil si el token se ha filtrado o se ha perdido, sin tener que borrar el servidor
+    (y con él todo su histórico).
+    """
+    return {"token_auth": crud_servidor.regenerar_token(db, servidor)}
 
 
 @router.patch("/{servidor_id}/umbrales", response_model=MensajeResponse)
 def actualizar_umbrales(
-    umbrales: UmbralesUpdate, 
+    umbrales: UmbralesUpdate,
     db: Session = Depends(get_db),
     servidor: Servidor = Depends(get_servidor_admin)
 ):
@@ -122,7 +122,7 @@ def actualizar_umbrales(
     servidor.umbral_ram = umbrales.umbral_ram
     servidor.umbral_disco = umbrales.umbral_disco
     servidor.umbral_red = umbrales.umbral_red
-    
+
     db.commit()
     return {"mensaje": "Umbrales actualizados correctamente"}
 
@@ -157,28 +157,32 @@ def descargar_reporte_pdf(
     servidor: Servidor = Depends(get_servidor_permitido)
 ):
     """
-    Genera un reporte PDF con las métricas promedio de las últimas 24 horas.
-    Solo accesible para usuarios con acceso asignado al servidor.
+    Genera un informe PDF con las métricas medias de las últimas 24 horas.
+    Solo accesible para usuarios que pueden ver el servidor.
     """
+    crud_servidor.calcular_estados(db, [servidor])
     resultado = crud_servidor.obtener_promedio_metricas_24h(db, servidor.id)
 
-    if not resultado:
-        metricas_resumen = {"cpu_avg": 0.0, "ram_avg": 0.0, "disco_avg": 0.0}
-    else:
-        metricas_resumen = {
-            "cpu_avg": round(resultado.cpu_avg, 2) if resultado.cpu_avg is not None else 0.0,
-            "ram_avg": round(resultado.ram_avg, 2) if resultado.ram_avg is not None else 0.0,
-            "disco_avg": round(resultado.disco_avg, 2) if resultado.disco_avg is not None else 0.0,
-        }
+    def redondeo(campo):
+        valor = getattr(resultado, campo, None) if resultado is not None else None
+        return round(float(valor), 2) if valor is not None else None
+
+    metricas_resumen = {
+        "cpu_avg": redondeo("cpu_avg"),
+        "ram_avg": redondeo("ram_avg"),
+        "ram_pct_avg": redondeo("ram_pct_avg"),
+        "disco_avg": redondeo("disco_avg"),
+        "red_avg": redondeo("red_avg"),
+    }
 
     pdf_buffer = crear_reporte_pdf(servidor, metricas_resumen, current_user.email)
 
     # Sanitización para evitar inyección de caracteres especiales en el header Content-Disposition
-    nombre_limpio = re.sub(r'[^\w\s-]', '', servidor.nombre).strip()
+    nombre_limpio = re.sub(r'[^A-Za-z0-9_-]', '_', servidor.nombre).strip('_') or "servidor"
     headers = {
         'Content-Disposition': f'attachment; filename="Reporte_{nombre_limpio}.pdf"'
     }
-    
+
     return StreamingResponse(pdf_buffer, media_type="application/pdf", headers=headers)
 
 
@@ -207,7 +211,7 @@ def eliminar_servidor(
 ):
     """
     Elimina un servidor y toda su información asociada.
-    Las métricas y alertas se eliminan en cascada gracias a la configuración del modelo ORM.
+    Las métricas y alertas las borra la base de datos (ON DELETE CASCADE).
     """
     db.delete(servidor)
     db.commit()

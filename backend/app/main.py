@@ -1,19 +1,40 @@
+import asyncio
+import contextlib
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import usuarios, servidores, metricas, alertas
+from app.core.config import settings
+from app.services.mantenimiento import bucle_mantenimiento
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Limpieza periódica de datos antiguos (retención) mientras la API está en marcha
+    tarea = asyncio.create_task(bucle_mantenimiento()) if settings.MANTENIMIENTO_AUTOMATICO else None
+    yield
+    if tarea:
+        tarea.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await tarea
+
 
 app = FastAPI(
-    title="API de Monitorización de Infraestructura",
+    title="API de Monitorización de Infraestructura (SMI)",
     description="Backend centralizado para la gestión de servidores y métricas de hardware.",
-    version="1.0.0"
+    version="1.1.0",
+    lifespan=lifespan,
 )
 
-# CORS permisivo: necesario porque el frontend Next.js se ejecuta en un origen distinto (puerto 3000)
+# El frontend (Next.js) se sirve desde otro origen, así que hace falta CORS.
+# Los orígenes se configuran con CORS_ORIGINS. allow_credentials=False porque la
+# autenticación va en la cabecera Authorization, no en cookies.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=settings.cors_origins_lista,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

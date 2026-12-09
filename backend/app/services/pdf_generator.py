@@ -1,82 +1,128 @@
-from fpdf import FPDF
-from datetime import datetime
 import io
+import unicodedata
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from fpdf import FPDF
+
+ZONA_HORARIA = ZoneInfo("Europe/Madrid")
 
 
-def generar_conclusion_simbolica(cpu_avg, ram_avg, disco_avg, umbral_ram):
+def _texto_pdf(valor) -> str:
     """
-    Motor simbólico basado en reglas de producción (If-Then) que genera un
-    diagnóstico textual a partir de las métricas promedio del servidor.
+    Las fuentes estándar de FPDF solo admiten Latin-1. Antes un nombre de servidor o un
+    email con emojis u otros caracteres fuera de Latin-1 hacía fallar el informe (error 500).
+    Se descomponen los acentos raros y lo que no tiene equivalente se sustituye por "?".
     """
-    conclusion = "El servidor presenta un rendimiento estable y opera dentro de los parámetros de normalidad. "
-    problemas = []
-
-    if cpu_avg > 85:
-        problemas.append("La carga del procesador es críticamente alta, sugiriendo un posible cuello de botella en cómputo.")
-    elif cpu_avg > 70:
-        problemas.append("La CPU muestra un uso elevado continuo.")
-
-    if umbral_ram and ram_avg > umbral_ram:
-        problemas.append("La memoria RAM ha superado el umbral establecido, existe riesgo de inestabilidad o swap excesivo.")
-    elif umbral_ram and ram_avg > umbral_ram * 0.9:
-        problemas.append("La memoria RAM está cerca del umbral límite de capacidad.")
-
-    if disco_avg > 90:
-        problemas.append("El almacenamiento está a punto de agotarse. Se requiere limpieza urgente o ampliación de volumen.")
-
-    if problemas:
-        conclusion = "ATENCIÓN: Se han detectado los siguientes riesgos estructurales: " + " ".join(problemas)
-    
-    return conclusion
+    texto = unicodedata.normalize("NFKC", str(valor))
+    resultado = []
+    for caracter in texto:
+        try:
+            caracter.encode("latin-1")
+            resultado.append(caracter)
+        except UnicodeEncodeError:
+            base = unicodedata.normalize("NFKD", caracter).encode("latin-1", "ignore").decode("latin-1")
+            resultado.append(base or "?")
+    return "".join(resultado)
 
 
-def crear_reporte_pdf(servidor, metricas_resumen, usuario_email):
+def _fmt(valor, sufijo: str, decimales: int = 1) -> str:
+    return "sin datos" if valor is None else f"{valor:.{decimales}f}{sufijo}"
+
+
+def generar_conclusion_simbolica(metricas: dict, servidor) -> str:
+    """
+    Motor simbólico basado en reglas de producción (If-Then) que genera un diagnóstico
+    textual a partir de las métricas medias y de los umbrales configurados EN ESTE SERVIDOR
+    (antes los límites de CPU y disco estaban fijos en el código: 85 % y 90 %).
+    Regla general: >= umbral -> crítico; >= 85 % del umbral -> aviso preventivo.
+    """
+    reglas = [
+        ("cpu_avg", servidor.umbral_cpu or 90.0,
+         "La carga media del procesador supera el umbral configurado: posible cuello de botella de cómputo.",
+         "La CPU trabaja cerca del umbral configurado de forma sostenida."),
+        ("ram_pct_avg", servidor.umbral_ram or 90.0,
+         "El uso medio de memoria RAM supera el umbral: riesgo de inestabilidad o de uso excesivo de swap.",
+         "La memoria RAM está cerca del umbral configurado."),
+        ("disco_avg", servidor.umbral_disco or 90.0,
+         "El almacenamiento supera el umbral: se requiere limpieza urgente o ampliación del volumen.",
+         "El disco se acerca al umbral de ocupación configurado."),
+        ("red_avg", servidor.umbral_red or 500.0,
+         "La latencia media de red supera el umbral: revisa la conectividad del nodo.",
+         "La latencia de red es elevada respecto al umbral configurado."),
+    ]
+
+    if all(metricas.get(clave) is None for clave, *_ in reglas):
+        return "No hay métricas de las últimas 24 horas: no es posible emitir un diagnóstico."
+
+    criticos, avisos = [], []
+    for clave, umbral, texto_critico, texto_aviso in reglas:
+        valor = metricas.get(clave)
+        if valor is None:
+            continue
+        if valor >= umbral:
+            criticos.append(texto_critico)
+        elif valor >= umbral * 0.85:
+            avisos.append(texto_aviso)
+
+    if criticos:
+        return "ATENCIÓN: se han detectado los siguientes riesgos: " + " ".join(criticos + avisos)
+    if avisos:
+        return "El servidor opera dentro de sus umbrales, pero conviene vigilarlo: " + " ".join(avisos)
+    return "El servidor presenta un rendimiento estable y opera dentro de los parámetros de normalidad."
+
+
+def crear_reporte_pdf(servidor, metricas_resumen: dict, usuario_email: str) -> io.BytesIO:
     """Genera un PDF en memoria con el informe de rendimiento y diagnóstico del servidor."""
     pdf = FPDF()
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=15)
-    
+
+    def linea(alto, texto, **kwargs):
+        pdf.cell(0, alto, _texto_pdf(texto), ln=True, **kwargs)
+
     pdf.set_font("helvetica", "B", 16)
-    pdf.cell(0, 10, "SITEM - Informe de Rendimiento de Infraestructura", ln=True, align="C")
-    
+    linea(10, "SMI - Informe de Rendimiento de Infraestructura", align="C")
+
     pdf.set_font("helvetica", "", 10)
-    pdf.cell(0, 5, f"Fecha de generación: {datetime.now().strftime('%d/%m/%Y %H:%M')}", ln=True, align="C")
-    pdf.cell(0, 5, f"Generado por: {usuario_email}", ln=True, align="C")
+    linea(5, f"Fecha de generación: {datetime.now(ZONA_HORARIA).strftime('%d/%m/%Y %H:%M')}", align="C")
+    linea(5, f"Generado por: {usuario_email}", align="C")
     pdf.ln(10)
 
     pdf.set_font("helvetica", "B", 12)
     pdf.set_fill_color(240, 240, 240)
-    pdf.cell(0, 8, " 1. INFORMACIÓN DEL NODO", ln=True, fill=True)
+    linea(8, " 1. INFORMACIÓN DEL NODO", fill=True)
     pdf.set_font("helvetica", "", 11)
-    pdf.cell(0, 6, f"Nombre del Servidor: {servidor.nombre}", ln=True)
-    pdf.cell(0, 6, f"Dirección IP: {servidor.ip_direccion}", ln=True)
-    pdf.cell(0, 6, f"Estado Actual: {servidor.estado}", ln=True)
+    linea(6, f"Nombre del servidor: {servidor.nombre}")
+    linea(6, f"Dirección IP: {servidor.ip_direccion}")
+    linea(6, f"Estado actual: {servidor.estado}")
     pdf.ln(5)
 
     pdf.set_font("helvetica", "B", 12)
-    pdf.cell(0, 8, " 2. ANÁLISIS DE RECURSOS (MÉTRICAS MEDIAS)", ln=True, fill=True)
+    linea(8, " 2. ANÁLISIS DE RECURSOS (MEDIAS DE LAS ÚLTIMAS 24 H)", fill=True)
     pdf.set_font("helvetica", "", 11)
-    
-    cpu = metricas_resumen.get("cpu_avg", 0)
-    ram = metricas_resumen.get("ram_avg", 0)
-    disco = metricas_resumen.get("disco_avg", 0)
-    
-    pdf.cell(0, 6, f"Uso medio de CPU: {cpu}% (Umbral: {servidor.umbral_cpu}%)", ln=True)
-    pdf.cell(0, 6, f"Uso medio de RAM: {ram:.0f} MB (Umbral: {servidor.umbral_ram:.0f} MB)", ln=True)
-    pdf.cell(0, 6, f"Uso medio de Disco: {disco}% (Umbral: {servidor.umbral_disco}%)", ln=True)
+
+    cpu = metricas_resumen.get("cpu_avg")
+    ram_pct = metricas_resumen.get("ram_pct_avg")
+    ram_mb = metricas_resumen.get("ram_avg")
+    disco = metricas_resumen.get("disco_avg")
+    red = metricas_resumen.get("red_avg")
+
+    linea(6, f"Uso medio de CPU: {_fmt(cpu, ' %')} (umbral: {_fmt(servidor.umbral_cpu, ' %')})")
+    texto_ram = _fmt(ram_pct, " %")
+    if ram_mb is not None:
+        texto_ram += f" ({ram_mb:.0f} MB)"
+    linea(6, f"Uso medio de RAM: {texto_ram} (umbral: {_fmt(servidor.umbral_ram, ' %')})")
+    linea(6, f"Uso medio de disco: {_fmt(disco, ' %')} (umbral: {_fmt(servidor.umbral_disco, ' %')})")
+    linea(6, f"Latencia media de red: {_fmt(red, ' ms')} (umbral: {_fmt(servidor.umbral_red, ' ms', 0)})")
     pdf.ln(5)
 
     pdf.set_font("helvetica", "B", 12)
-    pdf.cell(0, 8, " 3. DIAGNÓSTICO DEL SISTEMA", ln=True, fill=True)
+    linea(8, " 3. DIAGNÓSTICO DEL SISTEMA", fill=True)
     pdf.set_font("helvetica", "", 11)
-    
-    diagnostico = generar_conclusion_simbolica(cpu, ram, disco, servidor.umbral_ram)
-    pdf.multi_cell(0, 6, diagnostico)
+    pdf.multi_cell(0, 6, _texto_pdf(generar_conclusion_simbolica(metricas_resumen, servidor)))
 
-    # pdf.output(dest='S') puede devolver str (FPDF <2.x) o bytes (FPDF ≥2.x)
-    pdf_str = pdf.output(dest='S') 
-    if isinstance(pdf_str, str):
-        pdf_bytes = pdf_str.encode('latin1')
-    else:
-        pdf_bytes = pdf_str
+    # pdf.output(dest='S') devuelve str en FPDF 1.x y bytes en FPDF 2.x
+    salida = pdf.output(dest='S')
+    pdf_bytes = salida.encode('latin-1') if isinstance(salida, str) else salida
     return io.BytesIO(pdf_bytes)

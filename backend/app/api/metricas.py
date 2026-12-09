@@ -1,20 +1,26 @@
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, status, Request, BackgroundTasks
-from sqlalchemy.orm import Session, aliased
+from datetime import timedelta
 from typing import List, Optional
-from datetime import datetime, timedelta, timezone
-import uuid
+from uuid import UUID
 
-from app.db.database import get_db
-from app.schemas.metrica import MetricaCreate, MetricaResponse
-from app.crud import metrica as crud_metrica
-from app.crud.servidor import hash_token
-from app.models.models import Servidor, MetricaHardware, Usuario
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, status
+from sqlalchemy.orm import Session, aliased
+
 from app.api.deps import get_current_user
 from app.api.servidores import get_servidor_permitido
-from app.models.enums import RolUsuario
+from app.core.tiempo import a_utc, a_utc_sin_zona, ahora_utc
+from app.crud import metrica as crud_metrica
+from app.crud.servidor import hash_token, ids_servidores_visibles
+from app.db.database import get_db
+from app.models.models import MetricaHardware, Servidor, Usuario
+from app.schemas.metrica import MetricaCreate, MetricaResponse, SerieMetricas
 from app.services.motor_alertas import evaluar_umbrales_y_alertar_bg
 
 router = APIRouter(tags=["Métricas"])
+
+# Las lecturas que el agente reenvía tras una caída del backend no generan alertas
+# si son más antiguas que esto: avisarían de un problema que quizá ya pasó.
+ANTIGUEDAD_MAXIMA_PARA_ALERTAR = timedelta(minutes=5)
+
 
 def verificar_token_servidor(
     x_server_token: str = Header(..., description="Token de autenticación del servidor"),
@@ -26,14 +32,24 @@ def verificar_token_servidor(
     """
     token_hash = hash_token(x_server_token)
     servidor = db.query(Servidor).filter(Servidor.token_auth == token_hash).first()
-    
+
     if not servidor:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token de servidor inválido o máquina no registrada"
         )
-    
+
     return servidor
+
+
+def _servidores_consultados(db: Session, usuario: Usuario, servidor_id: Optional[UUID]) -> list:
+    """IDs de los servidores a consultar: uno concreto (si el usuario lo ve) o todos los visibles."""
+    visibles = ids_servidores_visibles(db, usuario)
+    if servidor_id is None:
+        return visibles
+    if servidor_id not in visibles:
+        raise HTTPException(status_code=404, detail="Servidor no encontrado o sin acceso.")
+    return [servidor_id]
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
@@ -41,25 +57,85 @@ def registrar_metrica(
     metrica: MetricaCreate,
     request: Request,
     background_tasks: BackgroundTasks,
-    servidor: Servidor = Depends(verificar_token_servidor), 
+    servidor: Servidor = Depends(verificar_token_servidor),
     db: Session = Depends(get_db)
 ):
     """
     Recibe una lectura de hardware desde el agente, la persiste y
-    delega la evaluación de umbrales a un hilo en segundo plano
+    delega la evaluación de umbrales a una tarea en segundo plano
     para no bloquear la respuesta al agente.
     """
-    ip_real = request.client.host
-
-    if servidor.ip_direccion != ip_real:
-        servidor.ip_direccion = ip_real 
+    # Detrás de un proxy (Render) la IP real llega en X-Forwarded-For; uvicorn la aplica
+    # gracias a --forwarded-allow-ips (ver docker-entrypoint.sh)
+    ip_real = request.client.host if request.client else None
+    if ip_real and servidor.ip_direccion != ip_real:
+        servidor.ip_direccion = ip_real
         db.commit()
 
     crud_metrica.create_metrica(db=db, metrica=metrica, servidor_id=servidor.id)
-    
-    background_tasks.add_task(evaluar_umbrales_y_alertar_bg, metrica.model_dump(), servidor.id)
-    
+
+    es_reciente = metrica.tiempo is None or ahora_utc() - a_utc(metrica.tiempo) <= ANTIGUEDAD_MAXIMA_PARA_ALERTAR
+    if es_reciente:
+        background_tasks.add_task(evaluar_umbrales_y_alertar_bg, metrica.model_dump(), servidor.id)
+
     return {"status": "ok"}
+
+
+@router.get("/serie", response_model=SerieMetricas)
+def obtener_serie_agregada(
+    rango: str = Query(crud_metrica.RANGO_POR_DEFECTO, pattern="^(15m|1h|24h|7d)$"),
+    servidor_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    """
+    Serie temporal para las gráficas del panel: medias por intervalo calculadas en la base
+    de datos (10 s para 15 min, 30 s para 1 h, 10 min para 24 h y 1 h para 7 días).
+    Sin servidor_id agrega todos los servidores que el usuario puede ver.
+    """
+    ids = _servidores_consultados(db, current_user, servidor_id)
+    intervalo, puntos = crud_metrica.serie_agregada(db, ids, rango)
+    return {"rango": rango, "intervalo_segundos": intervalo, "puntos": puntos}
+
+
+@router.get("/ultimas", response_model=List[MetricaResponse])
+def obtener_ultimas_metricas(
+    servidor_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    """Última lectura de cada servidor visible (o de uno concreto)."""
+    ids = _servidores_consultados(db, current_user, servidor_id)
+    return crud_metrica.ultimas_por_servidor(db, ids)
+
+
+@router.get("/", response_model=List[MetricaResponse])
+def obtener_metricas_globales(
+    rango: str = Query(crud_metrica.RANGO_POR_DEFECTO, pattern="^(15m|1h|24h|7d)$"),
+    servidor_id: Optional[UUID] = None,
+    limit: int = Query(1000, ge=1, le=5000),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    """
+    Lecturas sin agregar dentro de un rango temporal (como mucho `limit`, las más recientes).
+    Para dibujar gráficas usa /serie, que devuelve los datos ya agregados.
+    """
+    ids = _servidores_consultados(db, current_user, servidor_id)
+    if not ids:
+        return []
+
+    duracion, _ = crud_metrica.RANGOS[rango]
+    desde = a_utc_sin_zona(ahora_utc() - duracion)
+
+    recientes = (
+        db.query(MetricaHardware)
+        .filter(MetricaHardware.servidor_id.in_(ids), MetricaHardware.tiempo >= desde)
+        .order_by(MetricaHardware.tiempo.desc())
+        .limit(limit)
+        .all()
+    )
+    return list(reversed(recientes))
 
 
 @router.get("/{servidor_id}", response_model=List[MetricaResponse])
@@ -70,9 +146,7 @@ def obtener_historial_metricas(
 ):
     """
     Recupera las últimas N métricas de un servidor, ordenadas cronológicamente.
-    get_servidor_permitido garantiza que el servidor pertenece a la empresa del
-    usuario y que este tiene acceso asignado (antes cualquier usuario autenticado
-    de cualquier empresa podía leerlas conociendo el UUID).
+    get_servidor_permitido garantiza que el usuario puede ver el servidor.
     """
     # Subquery para obtener las últimas N métricas DESC y luego reordenarlas ASC,
     # ya que necesitamos las más recientes pero en orden cronológico para las gráficas
@@ -86,53 +160,4 @@ def obtener_historial_metricas(
 
     MetricaAlias = aliased(MetricaHardware, subquery)
 
-    metricas = db.query(MetricaAlias).order_by(MetricaAlias.tiempo.asc()).all()
-    return metricas
-
-
-@router.get("/", response_model=List[MetricaResponse])
-def obtener_metricas_globales(
-    rango: Optional[str] = '1h', 
-    servidor_id: Optional[str] = None, 
-    db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user)
-):
-    """
-    Devuelve métricas filtradas por rango temporal, respetando
-    el control de acceso basado en roles (RBAC) del modelo multi-tenant.
-    """
-    ahora = datetime.now(timezone.utc)
-    
-    if rango == '15m': fecha_limite = ahora - timedelta(minutes=15)
-    elif rango == '1h': fecha_limite = ahora - timedelta(hours=1)
-    elif rango == '24h': fecha_limite = ahora - timedelta(hours=24)
-    elif rango == '7d': fecha_limite = ahora - timedelta(days=7)
-    else: fecha_limite = ahora - timedelta(hours=1)
-
-    # RBAC: admins ven todos los servidores de su empresa;
-    # técnicos solo ven los que tienen asignados en la tabla intermedia
-    if current_user.rol == RolUsuario.ADMIN:
-        servidores_bd = db.query(Servidor.id).filter(Servidor.empresa_id == current_user.empresa_id).all()
-        servidores_permitidos = {s.id for s in servidores_bd}
-    else:
-        servidores_permitidos = {s.id for s in current_user.servidores_supervisados}
-
-    if not servidores_permitidos:
-        return []
-
-    query = db.query(MetricaHardware).filter(
-        MetricaHardware.tiempo >= fecha_limite,
-        MetricaHardware.servidor_id.in_(list(servidores_permitidos))
-    )
-
-    if servidor_id:
-        try:
-            sid = uuid.UUID(servidor_id)
-            if sid not in servidores_permitidos and str(sid) not in servidores_permitidos:
-                raise HTTPException(status_code=403, detail="Acceso denegado a este servidor.")
-        except ValueError:
-            raise HTTPException(status_code=400, detail="ID de servidor inválido.")
-        query = query.filter(MetricaHardware.servidor_id == sid)
-
-    metricas = query.order_by(MetricaHardware.tiempo.asc()).all()
-    return metricas
+    return db.query(MetricaAlias).order_by(MetricaAlias.tiempo.asc()).all()

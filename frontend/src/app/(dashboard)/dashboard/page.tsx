@@ -1,193 +1,77 @@
 "use client";
 
-import { useState, useEffect } from 'react';
-import { ChevronDown, Monitor, Layers, Server, LogOut, Clock } from 'lucide-react';
-import CpuChart from "../../../components/charts/CpuChart";
-import RamChart from "../../../components/charts/RamChart";
-import NetworkChart from "../../../components/charts/NetworkChart";
-import DiskChart from "../../../components/charts/DiskChart";
-import { getServidores } from '@/services/servidorService';
-import { getMetricas } from '@/services/metricaService';
+import { useState } from 'react';
+
+import CpuChart from '@/components/charts/CpuChart';
+import NetworkChart from '@/components/charts/NetworkChart';
+import RamChart from '@/components/charts/RamChart';
+import type { PuntoGrafica } from '@/components/charts/tipos';
+import ListaNodos from '@/components/dashboard/ListaNodos';
+import PanelDisco from '@/components/dashboard/PanelDisco';
+import SelectorRango from '@/components/dashboard/SelectorRango';
+import SelectorVista from '@/components/dashboard/SelectorVista';
+import { useCarga } from '@/hooks/useCarga';
 import { getAlertasPendientes } from '@/services/alertaService';
-import { useRouter } from 'next/navigation';
+import { extraerMensajeError } from '@/services/api';
+import { describirIntervalo, formatoEjeTiempo } from '@/services/formato';
+import { getSerie, getUltimas } from '@/services/metricaService';
+import { getServidores } from '@/services/servidorService';
+import type { Rango } from '@/services/tipos';
+
+const media = (valores: number[]) =>
+  valores.length ? Number((valores.reduce((a, b) => a + b, 0) / valores.length).toFixed(1)) : null;
+
+function Tarjeta({ titulo, valor, color = 'text-title' }: { titulo: string; valor: string; color?: string }) {
+  return (
+    <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
+      <h3 className="text-light font-medium">{titulo}</h3>
+      <p className={`text-3xl font-bold mt-2 truncate ${color}`}>{valor}</p>
+    </div>
+  );
+}
+
+function SinDatos({ alto = 'h-64' }: { alto?: string }) {
+  return (
+    <div className={`flex ${alto} items-center justify-center text-light text-sm text-center px-4`}>
+      Sin datos en este periodo. Comprueba que el agente está en marcha.
+    </div>
+  );
+}
 
 export default function DashboardPage() {
-  const router = useRouter();
+  const [rango, setRango] = useState<Rango>('1h');
+  const [vistaElegida, setVistaElegida] = useState('all');
 
-  const [servidoresReales, setServidoresReales] = useState<any[]>([]);
-  const [metricasReales, setMetricasReales] = useState<any[]>([]);
-  const [alertasPendientes, setAlertasPendientes] = useState<any[]>([]);
-  const [errorBackend, setErrorBackend] = useState('');
+  const servidores = useCarga(getServidores, 'servidores', 10000);
+  const listaServidores = servidores.datos ?? [];
 
-  const [resolucion, setResolucion] = useState<'segundos' | 'minutos'>('segundos');
+  // Si el servidor elegido deja de existir (lo han borrado), se vuelve a la vista global
+  const vista = vistaElegida === 'all' || !servidores.datos || listaServidores.some((s) => s.id === vistaElegida)
+    ? vistaElegida
+    : 'all';
+  const servidorElegido = listaServidores.find((s) => s.id === vista);
 
-  const [rangoTiempo, setRangoTiempo] = useState('1h');
+  const serie = useCarga(() => getSerie(rango, vista), `serie|${rango}|${vista}`, rango === '15m' || rango === '1h' ? 10000 : 60000);
+  const ultimas = useCarga(() => getUltimas(vista), `ultimas|${vista}`, 10000);
+  const alertas = useCarga(getAlertasPendientes, 'alertas', 15000);
 
-  const [selectedDiskIndex, setSelectedDiskIndex] = useState(0);
+  const datosGraficas: PuntoGrafica[] = (serie.datos?.puntos ?? []).map((p) => ({
+    time: formatoEjeTiempo(p.tiempo, rango),
+    cpu: p.cpu_usage_pct,
+    ram: p.ram_usage_pct,
+    network: p.network_latency_ms,
+  }));
+  const hayDatos = datosGraficas.length > 0;
+  const hayRam = datosGraficas.some((p) => p.ram !== null);
 
-  const opcionesTiempo = [
-    { valor: '15m', etiqueta: '15 Min' },
-    { valor: '1h', etiqueta: '1 Hora' },
-    { valor: '24h', etiqueta: '24 Horas' },
-    { valor: '7d', etiqueta: '7 Días' },
-  ];
+  // Valores actuales: última lectura de los servidores que siguen Online
+  const online = new Set(listaServidores.filter((s) => s.estado === 'Online').map((s) => s.id));
+  const lecturasActuales = (ultimas.datos ?? []).filter((m) => online.has(m.servidor_id));
+  const cpuActual = media(lecturasActuales.map((m) => m.cpu_usage_pct));
+  const ramActual = media(lecturasActuales.flatMap((m) => (m.ram_usage_pct === null ? [] : [m.ram_usage_pct])));
 
-  const filterOptions = [
-    { id: 'all', name: 'Toda la Infraestructura', type: 'global', icon: Layers },
-    ...servidoresReales.map(srv => ({
-      id: srv.id,
-      name: srv.nombre,
-      type: 'server',
-      icon: Server
-    }))
-  ];
-
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
-  const [selectedView, setSelectedView] = useState(filterOptions[0]);
-
-  useEffect(() => {
-    const cargarDatos = async () => {
-      try {
-        const [dataServidores, dataMetricas, dataAlertas] = await Promise.all([
-          getServidores(),
-          getMetricas(rangoTiempo),
-          getAlertasPendientes(),
-        ]);
-
-        setServidoresReales(dataServidores);
-        setMetricasReales(dataMetricas);
-        setAlertasPendientes(dataAlertas);
-        setErrorBackend('');
-      } catch (err) {
-        setErrorBackend('No se pudo conectar con la API.');
-      }
-    };
-
-    cargarDatos();
-
-    const intervalo = setInterval(() => {
-      cargarDatos();
-    }, 5000);
-
-    return () => clearInterval(intervalo);
-  }, [rangoTiempo]);
-
-  const vistaActual = filterOptions.find(opt => opt.id === selectedView.id) || filterOptions[0];
-
-  const metricasFiltradas = vistaActual.id === 'all'
-    ? metricasReales
-    : metricasReales.filter(m => m.servidor_id === vistaActual.id);
-
-  const alertasFiltradas = vistaActual.id === 'all'
-    ? alertasPendientes
-    : alertasPendientes.filter(a => a.servidor_id === vistaActual.id);
-
-  const agrupadoPorHora = metricasFiltradas.reduce((acc: any, metrica: any) => {
-    const fecha = new Date(metrica.tiempo);
-
-    // 🌟 CORRECCIÓN DE ZONA HORARIA: Forzamos la hora local del navegador
-    const opcionesFecha: Intl.DateTimeFormatOptions = {
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
-    };
-    if (resolucion === 'segundos') {
-      opcionesFecha.second = '2-digit';
-    }
-
-    const horaFormateada = fecha.toLocaleTimeString([], opcionesFecha);
-
-    if (!acc[horaFormateada]) {
-      acc[horaFormateada] = { sumaCpu: 0, sumaRam: 0, sumaNetwork: 0, count: 0 };
-    }
-    acc[horaFormateada].sumaCpu += metrica.cpu_usage_pct;
-    acc[horaFormateada].sumaRam += (metrica.ram_usage_mb / 1024);
-    acc[horaFormateada].sumaNetwork += metrica.network_latency_ms;
-    acc[horaFormateada].count += 1;
-
-    return acc;
-  }, {});
-
-  const datosGraficas = Object.keys(agrupadoPorHora).length > 0
-    ? Object.keys(agrupadoPorHora).map(hora => {
-      const datos = agrupadoPorHora[hora];
-      return {
-        time: hora,
-        cpu: Number((datos.sumaCpu / datos.count).toFixed(1)),
-        ram: Number((datos.sumaRam / datos.count).toFixed(2)),
-        network: Number((datos.sumaNetwork / datos.count).toFixed(1))
-      };
-    })
-    : [{ time: '00:00', cpu: 0, ram: 0, network: 0 }, { time: '00:01', cpu: 0, ram: 0, network: 0 }];
-
-  const cpuActual = datosGraficas[datosGraficas.length - 1]?.cpu || 0;
-  const ultimaMetrica = metricasFiltradas[metricasFiltradas.length - 1];
-
-  const listaDiscos = (ultimaMetrica?.discos_json as any[]) || [];
-
-  const getDatosDiscoSeleccionado = () => {
-    if (!ultimaMetrica) return { device: '', usage_pct: 0, free_gb: 0, data: [] };
-
-    if (listaDiscos.length > 0) {
-      const idx = selectedDiskIndex < listaDiscos.length ? selectedDiskIndex : 0;
-      const disco = listaDiscos[idx];
-
-      const dPct = disco.usage_pct || 0;
-      const fGb = Number(disco.free_gb || 0);
-      const oGb = Number(disco.os_gb || 0);
-      const dGb = Number(disco.db_gb || 0);
-      const lGb = Number(disco.logs_gb || 0);
-
-      let otGb = 0;
-      if (dPct < 100 && dPct > 0) {
-        const tGb = fGb / ((100 - dPct) / 100);
-        const uGb = tGb - fGb;
-        otGb = Math.max(0, uGb - (oGb + dGb + lGb));
-      }
-
-      return {
-        device: disco.device,
-        usage_pct: dPct,
-        free_gb: fGb,
-        data: [
-          { name: 'Sistema Operativo', value: Number(oGb.toFixed(2)) },
-          { name: 'Bases de Datos', value: Number(dGb.toFixed(2)) },
-          { name: 'Archivos de Log', value: Number(lGb.toFixed(2)) },
-          { name: 'Otros Archivos', value: Number(otGb.toFixed(2)) },
-          { name: 'Espacio Libre', value: Number(fGb.toFixed(2)) }
-        ]
-      };
-    } else {
-      const dPct = ultimaMetrica.disk_usage_pct || 0;
-      const fGb = Number(ultimaMetrica.disk_free_gb || 0);
-      const oGb = Number(ultimaMetrica.disk_os_gb || 0);
-      const dGb = Number(ultimaMetrica.disk_db_gb || 0);
-      const lGb = Number(ultimaMetrica.disk_logs_gb || 0);
-
-      let otGb = 0;
-      if (dPct < 100 && dPct > 0) {
-        const tGb = fGb / ((100 - dPct) / 100);
-        const uGb = tGb - fGb;
-        otGb = Math.max(0, uGb - (oGb + dGb + lGb));
-      }
-
-      return {
-        device: 'C:\\',
-        usage_pct: dPct,
-        free_gb: fGb,
-        data: [
-          { name: 'Sistema Operativo', value: Number(oGb.toFixed(2)) },
-          { name: 'Bases de Datos', value: Number(dGb.toFixed(2)) },
-          { name: 'Archivos de Log', value: Number(lGb.toFixed(2)) },
-          { name: 'Otros Archivos', value: Number(otGb.toFixed(2)) },
-          { name: 'Espacio Libre', value: Number(fGb.toFixed(2)) }
-        ]
-      };
-    }
-  };
-
-  const discoSeleccionado = getDatosDiscoSeleccionado();
-  const datosDisco = discoSeleccionado.data;
+  const alertasVista = (alertas.datos ?? []).filter((a) => vista === 'all' || a.servidor_id === vista);
+  const errorCarga = servidores.error || serie.error;
 
   return (
     <div className="space-y-6">
@@ -198,200 +82,57 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex flex-col sm:flex-row items-center gap-3">
-
-          <div className="flex items-center bg-surface border border-border rounded-lg p-1 shadow-sm w-full sm:w-auto">
-            <Clock size={16} className="text-light mx-2" />
-            {opcionesTiempo.map((opcion) => (
-              <button
-                key={opcion.valor}
-                onClick={() => setRangoTiempo(opcion.valor)}
-                className={`px-3 py-2 text-xs font-medium rounded-md transition-all flex-1 sm:flex-none ${rangoTiempo === opcion.valor
-                  ? 'bg-body text-main shadow-sm border border-border'
-                  : 'text-light hover:text-title hover:bg-body/50'
-                  }`}
-              >
-                {opcion.etiqueta}
-              </button>
-            ))}
-          </div>
-
-          <div className="relative w-full sm:w-auto">
-            <button
-              onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-              className="flex items-center gap-3 bg-surface border border-border px-4 py-2.5 rounded-lg shadow-sm hover:border-main transition-colors text-title min-w-[250px] justify-between w-full"
-            >
-              <div className="flex items-center gap-2">
-                <vistaActual.icon size={18} className="text-main" />
-                <span className="font-medium">{vistaActual.name}</span>
-              </div>
-              <ChevronDown size={18} className={`text-light transition-transform ${isDropdownOpen ? 'rotate-180' : ''}`} />
-            </button>
-
-            {isDropdownOpen && (
-              <div className="absolute right-0 top-full mt-2 w-full bg-surface border border-border rounded-lg shadow-lg overflow-hidden z-20 max-h-64 overflow-y-auto">
-                {filterOptions.map((option) => (
-                  <button
-                    key={option.id}
-                    onClick={() => {
-                      setSelectedView(option);
-                      setIsDropdownOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-body
-                      ${vistaActual.id === option.id ? 'bg-body text-main font-medium border-l-2 border-main' : 'text-text border-l-2 border-transparent'}
-                    `}
-                  >
-                    <option.icon size={18} className={vistaActual.id === option.id ? 'text-main' : 'text-light'} />
-                    {option.name}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <SelectorRango valor={rango} onChange={setRango} />
+          <SelectorVista servidores={listaServidores} valor={vista} onChange={setVistaElegida} />
         </div>
       </header>
 
-      {errorBackend && (
+      {errorCarga ? (
         <div className="bg-red-500/10 border border-red-500/20 text-red-500 text-sm p-3 rounded-lg">
-          {errorBackend}
+          {extraerMensajeError(errorCarga, 'No se pudieron cargar los datos del panel.')}
         </div>
-      )}
+      ) : null}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-          <h3 className="text-light font-medium">{vistaActual.type === 'server' ? 'Dirección IP' : 'Servidores Registrados'}</h3>
-          <p className={`${vistaActual.type === 'global' ? 'text-3xl' : 'text-2xl'} font-bold text-title mt-2`}>
-            {vistaActual.type === 'global'
-              ? servidoresReales.length
-              : (servidoresReales.find(s => s.id === vistaActual.id)?.ip_direccion || 'N/A')}
-          </p>
-        </div>
-        <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-          <h3 className="text-light font-medium">Alertas Pendientes</h3>
-          <p className="text-3xl font-bold text-red-500 mt-2">{alertasFiltradas.length}</p>
-        </div>
-        <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-          <h3 className="text-light font-medium">Uso {vistaActual.type === 'global' ? 'Medio ' : ''}CPU</h3>
-          <p className="text-3xl font-bold text-main mt-2">{cpuActual}%</p>
-        </div>
-      </div>
-
-      <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-title font-semibold text-lg">Nodos Conectados</h3>
-        </div>
-        {servidoresReales.length === 0 ? (
-          <p className="text-light text-sm">No hay servidores registrados en la base de datos.</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6">
+        {servidorElegido ? (
+          <Tarjeta titulo="Dirección IP" valor={servidorElegido.ip_direccion} />
         ) : (
-          <ul className="divide-y divide-border">
-            {servidoresReales.map((srv: any) => (
-              <li key={srv.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 bg-body rounded-lg">
-                    <Server size={18} className="text-main" />
-                  </div>
-                  <div>
-                    <p className="font-medium text-title">{srv.nombre}</p>
-                    <p className="text-xs text-light font-mono">ID: {srv.id}</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-mono bg-body text-text px-2 py-1 rounded border border-border">
-                    IP: {srv.ip_direccion}
-                  </span>
-                  {srv.estado?.toLowerCase() === 'online' ? (
-                    <span className="flex items-center gap-1 text-xs font-medium text-green-500 bg-green-500/10 px-2 py-1 rounded border border-green-500/20">
-                      <span className="w-1.5 h-1.5 rounded-full bg-green-500"></span>
-                      Online
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-1 text-xs font-medium text-red-500 bg-red-500/10 px-2 py-1 rounded border border-red-500/20">
-                      <span className="w-1.5 h-1.5 rounded-full bg-red-500"></span>
-                      Offline
-                    </span>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
+          <Tarjeta titulo="Servidores Online" valor={`${online.size} / ${listaServidores.length}`} />
         )}
+        <Tarjeta titulo="Alertas Pendientes" valor={String(alertasVista.length)} color="text-red-500" />
+        <Tarjeta titulo={`CPU ${servidorElegido ? '' : 'Media '}Actual`} valor={cpuActual === null ? '—' : `${cpuActual}%`} color="text-main" />
+        <Tarjeta titulo={`RAM ${servidorElegido ? '' : 'Media '}Actual`} valor={ramActual === null ? '—' : `${ramActual}%`} color="text-emerald-500" />
       </div>
 
+      <ListaNodos servidores={listaServidores} />
+
       <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-3">
             <h3 className="text-title font-semibold text-lg">Rendimiento de CPU</h3>
             <span className="text-xs font-medium bg-body text-light px-2.5 py-1 rounded-full border border-border">
-              {vistaActual.name}
+              {servidorElegido?.nombre ?? 'Toda la Infraestructura'}
             </span>
           </div>
-
-          <div className="flex items-center bg-body p-1 rounded-lg border border-border">
-            <button
-              onClick={() => setResolucion('segundos')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${resolucion === 'segundos'
-                ? 'bg-surface text-main shadow-sm border border-border'
-                : 'text-light hover:text-text'
-                }`}
-            >
-              Exacto (Segs)
-            </button>
-            <button
-              onClick={() => setResolucion('minutos')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${resolucion === 'minutos'
-                ? 'bg-surface text-main shadow-sm border border-border'
-                : 'text-light hover:text-text'
-                }`}
-            >
-              Media (Mins)
-            </button>
-          </div>
+          {serie.datos && (
+            <span className="text-xs text-light">Media cada {describirIntervalo(serie.datos.intervalo_segundos)}</span>
+          )}
         </div>
-
-        <CpuChart data={datosGraficas} />
+        {hayDatos ? <CpuChart data={datosGraficas} /> : <SinDatos alto="h-72" />}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-          <h3 className="text-title font-semibold text-lg">Distribución de Memoria RAM (GB)</h3>
-          <RamChart data={datosGraficas} />
+          <h3 className="text-title font-semibold text-lg">Memoria RAM en uso (%)</h3>
+          {hayRam ? <RamChart data={datosGraficas} /> : <SinDatos />}
         </div>
 
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-          <h3 className="text-title font-semibold text-lg">Tráfico de Red (ms)</h3>
-          <NetworkChart data={datosGraficas} />
+          <h3 className="text-title font-semibold text-lg">Latencia de Red (ms)</h3>
+          {hayDatos ? <NetworkChart data={datosGraficas} /> : <SinDatos />}
         </div>
 
-        <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-2">
-            <h3 className="text-title font-semibold text-lg">Almacenamiento de Disco</h3>
-            {listaDiscos.length > 1 && (
-              <div className="flex items-center gap-2 bg-body p-1 rounded-lg border border-border shadow-sm">
-                <button
-                  onClick={() => setSelectedDiskIndex(prev => (prev - 1 + listaDiscos.length) % listaDiscos.length)}
-                  className="px-2 py-1 text-xs font-semibold text-light hover:text-title rounded bg-surface border border-border hover:bg-body/50 transition-colors cursor-pointer"
-                >
-                  &larr;
-                </button>
-                <span className="text-xs font-mono text-main px-1">
-                  {discoSeleccionado.device} ({discoSeleccionado.usage_pct}%)
-                </span>
-                <button
-                  onClick={() => setSelectedDiskIndex(prev => (prev + 1) % listaDiscos.length)}
-                  className="px-2 py-1 text-xs font-semibold text-light hover:text-title rounded bg-surface border border-border hover:bg-body/50 transition-colors cursor-pointer"
-                >
-                  &rarr;
-                </button>
-              </div>
-            )}
-          </div>
-          {datosDisco.length > 0 ? (
-            <DiskChart data={datosDisco} />
-          ) : (
-            <div className="flex h-64 items-center justify-center text-light text-sm">
-              Esperando datos del servidor...
-            </div>
-          )}
-        </div>
+        <PanelDisco metricas={ultimas.datos ?? []} servidores={listaServidores} conNombre={vista === 'all'} />
       </div>
     </div>
   );

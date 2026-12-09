@@ -29,13 +29,11 @@ def test_historial_de_metricas_de_otra_empresa_devuelve_404(api, escenario):
     assert len(r.json()) == 1
 
 
-def test_metricas_globales_filtradas_por_servidor_ajeno_devuelve_403(api, escenario):
-    r = api.client.get(
-        "/api/metricas/",
-        params={"servidor_id": escenario["srv_b"]["id"]},
-        headers=api.auth(escenario["token_a"]),
-    )
-    assert r.status_code == 403
+@pytest.mark.parametrize("ruta", ["/api/metricas/", "/api/metricas/serie", "/api/metricas/ultimas"])
+def test_metricas_filtradas_por_servidor_ajeno_devuelven_404(api, escenario, ruta):
+    # 404 (y no 403) para no revelar siquiera que el servidor existe en otra empresa
+    r = api.client.get(ruta, params={"servidor_id": escenario["srv_b"]["id"]}, headers=api.auth(escenario["token_a"]))
+    assert r.status_code == 404
 
 
 def test_metricas_globales_no_incluyen_otras_empresas(api, escenario):

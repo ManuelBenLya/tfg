@@ -1,22 +1,48 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Header
-from sqlalchemy.orm import Session
-from fastapi.security import OAuth2PasswordRequestForm
-from datetime import timedelta
 import hmac
-
-from app.db.database import get_db, SessionLocal
-from app.schemas.usuario import UsuarioCreate, UsuarioResponse, UsuarioResumen, Token, RegistroEmpresaCreate, AjustesUpdate, EmpresaSMTPResponse, EmpresaSMTPUpdate
-from app.crud import usuario as crud_usuario
-from app.core.config import settings
-from app.core.security import create_access_token, ACCESS_TOKEN_EXPIRE_MINUTES
-from app.core.security import get_password_hash 
-from app.api.deps import get_current_user, require_admin
-from app.models.models import Usuario, Empresa
-from app.models.enums import RolUsuario
+import logging
 from typing import List
 from uuid import UUID
 
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, status
+from fastapi.security import OAuth2PasswordRequestForm
+from jwt.exceptions import InvalidTokenError
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user, require_admin
+from app.core.cifrado import cifrar
+from app.core.config import settings
+from app.core.limitador import limitador
+from app.core.security import (
+    TIPO_RESET,
+    crear_token_reset,
+    crear_token_sesion,
+    decodificar_token,
+    get_password_hash,
+    huella_password,
+    verify_password,
+)
+from app.crud import usuario as crud_usuario
+from app.db.database import get_db
+from app.models.enums import RolUsuario
+from app.models.models import Empresa, Usuario
+from app.schemas.usuario import (
+    AjustesUpdate,
+    CambioPassword,
+    EmpresaSMTPResponse,
+    EmpresaSMTPUpdate,
+    PasswordNueva,
+    RegistroEmpresaCreate,
+    RestablecerPassword,
+    SolicitudRecuperacion,
+    Token,
+    UsuarioCreate,
+    UsuarioResponse,
+    UsuarioResumen,
+)
+from app.services.notificador import enviar_email
+
 router = APIRouter()
+logger = logging.getLogger("uvicorn.error")
 
 
 def verificar_clave_maestra(x_master_key: str) -> None:
@@ -25,6 +51,22 @@ def verificar_clave_maestra(x_master_key: str) -> None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Acceso denegado: Clave maestra de plataforma inválida."
+        )
+
+
+def _ip_cliente(request: Request) -> str:
+    return request.client.host if request.client else "desconocida"
+
+
+def _comprobar_limite(clave: str, maximo: int) -> None:
+    """Responde 429 si la clave ha agotado sus intentos dentro de la ventana."""
+    espera = limitador.segundos_bloqueo(clave, maximo, settings.LOGIN_VENTANA_MINUTOS * 60)
+    if espera:
+        minutos = max(1, round(espera / 60))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Demasiados intentos. Vuelve a intentarlo dentro de {minutos} min.",
+            headers={"Retry-After": str(espera)},
         )
 
 
@@ -78,7 +120,7 @@ def crear_empresa_por_superadmin(
 # -------------------------------------------------------------------
 @router.post("/empleados", status_code=status.HTTP_201_CREATED)
 def crear_empleado(
-    usuario: UsuarioCreate, 
+    usuario: UsuarioCreate,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin)
 ):
@@ -89,17 +131,17 @@ def crear_empleado(
     """
     if crud_usuario.get_usuario_by_email(db, email=usuario.email):
         raise HTTPException(status_code=400, detail="Este email ya está registrado.")
-        
+
     nuevo_usuario = Usuario(
         email=usuario.email,
         password_hash=get_password_hash(usuario.password),
         rol=usuario.rol.value,
         empresa_id=current_user.empresa_id
     )
-    
+
     db.add(nuevo_usuario)
     db.commit()
-    
+
     return {"mensaje": f"Usuario {usuario.email} añadido a tu equipo."}
 
 
@@ -108,27 +150,34 @@ def crear_empleado(
 # -------------------------------------------------------------------
 @router.post("/login", response_model=Token)
 def login_for_access_token(
+    request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db)
 ):
-    """Autentica credenciales y devuelve un JWT con expiración configurable."""
+    """
+    Autentica credenciales y devuelve un JWT con expiración configurable.
+    Tras demasiados intentos fallidos (por email o por IP) responde 429 durante un tiempo.
+    """
+    clave_email = f"login-email:{form_data.username.strip().lower()}"
+    clave_ip = f"login-ip:{_ip_cliente(request)}"
+    _comprobar_limite(clave_email, settings.LOGIN_MAX_INTENTOS)
+    _comprobar_limite(clave_ip, settings.LOGIN_MAX_INTENTOS_IP)
+
     usuario = crud_usuario.authenticate_usuario(
         db, email=form_data.username, password=form_data.password
     )
-    
+
     if not usuario:
+        limitador.registrar_fallo(clave_email)
+        limitador.registrar_fallo(clave_ip)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Correo electrónico o contraseña incorrectos",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": usuario.email}, expires_delta=access_token_expires
-    )
-    
-    return {"access_token": access_token, "token_type": "bearer"}
+
+    limitador.reiniciar(clave_email)
+    return {"access_token": crear_token_sesion(usuario.email, usuario.password_hash), "token_type": "bearer"}
 
 
 @router.get("/me", response_model=UsuarioResponse)
@@ -137,14 +186,111 @@ def read_users_me(current_user: Usuario = Depends(get_current_user)):
     return current_user
 
 
+@router.put("/me/password", response_model=Token)
+def cambiar_mi_password(
+    datos: CambioPassword,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    """
+    Cambia la contraseña del usuario autenticado. Cierra sus demás sesiones (los tokens
+    anteriores dejan de valer) y devuelve un token nuevo para seguir conectado.
+    """
+    if not verify_password(datos.password_actual, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="La contraseña actual no es correcta.")
+    if datos.password_actual == datos.password_nueva:
+        raise HTTPException(status_code=400, detail="La nueva contraseña debe ser distinta de la actual.")
+
+    current_user.password_hash = get_password_hash(datos.password_nueva)
+    db.commit()
+    return {"access_token": crear_token_sesion(current_user.email, current_user.password_hash), "token_type": "bearer"}
+
+
+@router.post("/recuperar-password", status_code=status.HTTP_202_ACCEPTED)
+def solicitar_recuperacion_password(
+    datos: SolicitudRecuperacion,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+    """
+    Envía por correo un enlace para restablecer la contraseña (válido 30 minutos y de un
+    solo uso). Responde siempre lo mismo, exista o no el email, para no revelar qué
+    cuentas hay registradas. El envío se hace en segundo plano por la misma razón.
+    """
+    clave_ip = f"recuperar-ip:{_ip_cliente(request)}"
+    _comprobar_limite(clave_ip, settings.LOGIN_MAX_INTENTOS)
+    limitador.registrar_fallo(clave_ip)  # cuenta cada solicitud, no solo las fallidas
+
+    usuario = crud_usuario.get_usuario_by_email(db, email=datos.email)
+    if usuario:
+        token = crear_token_reset(usuario.email, usuario.password_hash)
+        enlace = f"{settings.FRONTEND_URL.rstrip('/')}/restablecer?token={token}"
+        cuerpo = (
+            "Hemos recibido una solicitud para restablecer la contraseña de tu cuenta de SMI.\n\n"
+            f"Para elegir una contraseña nueva abre este enlace (caduca en {settings.RESET_TOKEN_EXPIRE_MINUTES} minutos):\n"
+            f"{enlace}\n\n"
+            "Si no lo has solicitado tú, ignora este correo: tu contraseña no cambiará.\n"
+        )
+        background_tasks.add_task(enviar_email, usuario.empresa, usuario.email, "SMI: restablecer contraseña", cuerpo)
+
+    return {"mensaje": "Si el correo está registrado, recibirás un enlace para restablecer la contraseña."}
+
+
+@router.post("/restablecer-password")
+def restablecer_password(datos: RestablecerPassword, db: Session = Depends(get_db)):
+    """Fija una contraseña nueva a partir del enlace recibido por correo."""
+    error = HTTPException(status_code=400, detail="El enlace no es válido o ha caducado. Solicita uno nuevo.")
+    try:
+        payload = decodificar_token(datos.token, TIPO_RESET)
+    except InvalidTokenError:
+        raise error
+
+    usuario = crud_usuario.get_usuario_by_email(db, email=payload["sub"])
+    # La huella deja de coincidir en cuanto la contraseña cambia: el enlace es de un solo uso
+    if not usuario or not hmac.compare_digest(payload["pv"], huella_password(usuario.password_hash)):
+        raise error
+
+    usuario.password_hash = get_password_hash(datos.password_nueva)
+    db.commit()
+    limitador.reiniciar(f"login-email:{usuario.email.lower()}")
+    return {"mensaje": "Contraseña restablecida. Ya puedes iniciar sesión."}
+
+
 @router.get("/empleados", response_model=List[UsuarioResumen])
 def listar_empleados(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin)
 ):
     """Devuelve todos los usuarios que pertenecen a la misma empresa que el administrador."""
-    usuarios = db.query(Usuario).filter(Usuario.empresa_id == current_user.empresa_id).all()
-    return usuarios
+    return (
+        db.query(Usuario)
+        .filter(Usuario.empresa_id == current_user.empresa_id)
+        .order_by(Usuario.email)
+        .all()
+    )
+
+
+@router.put("/empleados/{usuario_id}/password")
+def restablecer_password_empleado(
+    usuario_id: UUID,
+    datos: PasswordNueva,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_admin)
+):
+    """Un administrador asigna una contraseña temporal a un miembro de su equipo."""
+    if current_user.id == usuario_id:
+        raise HTTPException(status_code=400, detail="Para cambiar tu propia contraseña usa Ajustes.")
+
+    empleado = db.query(Usuario).filter(
+        Usuario.id == usuario_id, Usuario.empresa_id == current_user.empresa_id
+    ).first()
+    if not empleado:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado o no pertenece a tu equipo.")
+
+    empleado.password_hash = get_password_hash(datos.password_nueva)
+    db.commit()
+    return {"mensaje": f"Contraseña de {empleado.email} restablecida. Sus sesiones abiertas se han cerrado."}
 
 
 @router.put("/ajustes")
@@ -158,10 +304,10 @@ def actualizar_ajustes(
     current_user.slack_webhook = ajustes.slack_webhook
     if ajustes.recibir_alertas_email is not None:
         current_user.recibir_alertas_email = ajustes.recibir_alertas_email
-        
+
     db.commit()
     db.refresh(current_user)
-    
+
     return {"mensaje": "Ajustes actualizados correctamente"}
 
 
@@ -170,11 +316,11 @@ def obtener_smtp_empresa(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin)
 ):
-    """Recupera los ajustes SMTP de la empresa del administrador autenticado."""
+    """Recupera los ajustes SMTP de la empresa del administrador (nunca la contraseña)."""
     empresa = current_user.empresa
     if not empresa:
         raise HTTPException(status_code=404, detail="Empresa no encontrada")
-        
+
     return EmpresaSMTPResponse(
         smtp_host=empresa.smtp_host,
         smtp_port=empresa.smtp_port,
@@ -190,23 +336,49 @@ def actualizar_smtp_empresa(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin)
 ):
-    """Actualiza los ajustes SMTP de la empresa del administrador autenticado."""
+    """
+    Actualiza los ajustes SMTP de la empresa del administrador. La contraseña se guarda
+    cifrada. Dejar el servidor vacío borra la configuración y se vuelve a usar la global.
+    """
     empresa = current_user.empresa
     if not empresa:
         raise HTTPException(status_code=404, detail="Empresa no encontrada")
-        
+
+    if smtp_data.smtp_host is None:
+        empresa.smtp_host = empresa.smtp_port = empresa.smtp_user = empresa.smtp_from = None
+        empresa.smtp_password = None
+        db.commit()
+        return {"mensaje": "Configuración SMTP eliminada: se usará la configuración global del sistema."}
+
     empresa.smtp_host = smtp_data.smtp_host
     empresa.smtp_port = smtp_data.smtp_port
     empresa.smtp_user = smtp_data.smtp_user
     empresa.smtp_from = smtp_data.smtp_from
-    
+
     # Solo sobrescribimos la contraseña si el frontend envía una nueva;
     # un campo vacío significa "mantener la existente"
     if smtp_data.smtp_password and smtp_data.smtp_password.strip():
-        empresa.smtp_password = smtp_data.smtp_password.strip()
-        
+        empresa.smtp_password = cifrar(smtp_data.smtp_password.strip())
+
     db.commit()
     return {"mensaje": "Configuración SMTP de la empresa actualizada correctamente"}
+
+
+@router.post("/empresa/smtp/prueba")
+def probar_smtp_empresa(current_user: Usuario = Depends(require_admin)):
+    """Envía un correo de prueba al administrador con la configuración SMTP vigente."""
+    enviado = enviar_email(
+        current_user.empresa,
+        current_user.email,
+        "SMI: correo de prueba",
+        "Si lees esto, la configuración de correo de tu empresa en SMI funciona correctamente.\n",
+    )
+    if not enviado:
+        raise HTTPException(
+            status_code=400,
+            detail="No se pudo enviar el correo. Revisa los datos del servidor SMTP (el detalle está en el log del backend).",
+        )
+    return {"mensaje": f"Correo de prueba enviado a {current_user.email}."}
 
 
 # -------------------------------------------------------------------
@@ -220,17 +392,18 @@ def eliminar_empresa_por_superadmin(
 ):
     """
     Endpoint exclusivo para el Superadmin.
-    Elimina una empresa y, por cascada ORM, todos sus usuarios, servidores y métricas.
+    Elimina una empresa y, en cascada, todos sus usuarios, servidores y métricas.
     """
     verificar_clave_maestra(x_master_key)
-    
+
     empresa = db.query(Empresa).filter(Empresa.id == empresa_id).first()
     if not empresa:
         raise HTTPException(status_code=404, detail="Empresa no encontrada.")
-        
+
+    nombre = empresa.nombre
     db.delete(empresa)
     db.commit()
-    return {"mensaje": f"Empresa '{empresa.nombre}' y toda su infraestructura asociada han sido eliminadas."}
+    return {"mensaje": f"Empresa '{nombre}' y toda su infraestructura asociada han sido eliminadas."}
 
 
 # -------------------------------------------------------------------
@@ -243,15 +416,15 @@ def eliminar_empleado(
     current_user: Usuario = Depends(require_admin)
 ):
     """Permite a un Administrador eliminar a un miembro de su equipo."""
-    
-    if str(current_user.id) == str(usuario_id):
+
+    if current_user.id == usuario_id:
         raise HTTPException(status_code=400, detail="No puedes eliminar tu propia cuenta de administrador.")
-    
+
     # Filtro doble: el usuario debe existir Y pertenecer a la misma empresa que el admin
     empleado = db.query(Usuario).filter(Usuario.id == usuario_id, Usuario.empresa_id == current_user.empresa_id).first()
     if not empleado:
         raise HTTPException(status_code=404, detail="Usuario no encontrado o no pertenece a tu equipo.")
-        
+
     db.delete(empleado)
     db.commit()
     return {"mensaje": "Empleado eliminado correctamente del sistema."}

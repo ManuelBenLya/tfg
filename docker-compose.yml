@@ -40,7 +40,11 @@ services:
       - SMTP_PORT=${SMTP_PORT:-587}
       - SMTP_USER=${SMTP_USER:-}
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
-      - SMTP_FROM=${SMTP_FROM:-alertas@sitem.com}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
+      - CORS_ORIGINS=${CORS_ORIGINS:-*}
+      - RETENCION_METRICAS_DIAS=${RETENCION_METRICAS_DIAS:-30}
+      - RETENCION_ALERTAS_DIAS=${RETENCION_ALERTAS_DIAS:-90}
     
   frontend:
     build:
@@ -52,8 +56,7 @@ services:
       - "3000:3000"
     depends_on:
       - backend
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8000
+    # NEXT_PUBLIC_API_URL se incrusta al compilar: si no se indica, el panel usa http://localhost:8000
 
 volumes:
   postgres_data:
