@@ -9,14 +9,9 @@ import sys
 from os.path import abspath, dirname
 sys.path.insert(0, dirname(dirname(abspath(__file__))))
 
+from app.core.config import settings
 from app.db.database import Base
 from app.models import models
-
-import os
-from dotenv import load_dotenv
-
-# Load .env variables
-load_dotenv()
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -69,10 +64,8 @@ def run_migrations_online() -> None:
     and associate a connection with the context.
 
     """
-    db_url = os.getenv("DATABASE_URL")
-    if not db_url:
-        raise ValueError("La variable de entorno DATABASE_URL no está configurada. Usa .env o exportala.")
-    config.set_main_option("sqlalchemy.url", db_url)
+    # Misma fuente de configuración que la API (variables de entorno o .env)
+    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",

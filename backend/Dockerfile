@@ -22,5 +22,5 @@ COPY . .
 # Exponemos el puerto
 EXPOSE 8000
 
-# Comando para iniciar Uvicorn
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Aplica las migraciones y arranca Uvicorn (se invoca con sh para no depender del bit de ejecución)
+CMD ["sh", "./docker-entrypoint.sh"]

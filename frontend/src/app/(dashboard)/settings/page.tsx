@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { Save, Bell, User, Key, Mail, MessageSquare, Download, Terminal, Monitor } from 'lucide-react';
 
 import { getMeAPI, actualizarAjustes } from '@/services/authService';
+import { extraerMensajeError } from '@/services/api';
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState({
@@ -28,7 +29,7 @@ export default function SettingsPage() {
         setSettings(prev => ({
           ...prev,
           emailAddress: data.email,
-          rol: data.rol === 'admin' ? 'Administrador' : data.rol === 'superadmin' ? 'Super Admin' : 'Usuario',
+          rol: data.rol === 'admin' ? 'Administrador' : 'Usuario',
           discordWebhook: data.discord_webhook || '',
           slackWebhook: data.slack_webhook || '',
           emailNotifications: data.recibir_alertas_email !== false,
@@ -63,7 +64,7 @@ export default function SettingsPage() {
       setTimeout(() => setSaved(false), 3000);
     } catch (error) {
       console.error("Error al guardar:", error);
-      alert("Error al guardar en la base de datos o fallo de conexión.");
+      alert(extraerMensajeError(error, "Error al guardar en la base de datos o fallo de conexión."));
     }
   };
 

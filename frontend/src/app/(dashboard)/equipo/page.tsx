@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Users, Mail, Lock, Shield, Plus, Loader2, CheckCircle2, Trash2 } from 'lucide-react';
 
 import { getEmpleados, crearEmpleado, eliminarEmpleado } from '@/services/authService';
+import { extraerMensajeError } from '@/services/api';
 
 export default function EquipoPage() {
   const router = useRouter();
@@ -68,9 +69,8 @@ export default function EquipoPage() {
       setPassword('');
       setRol('usuario');
       cargarEmpleados(); 
-    } catch (err: any) {
-      const msg = err.response?.data?.detail || "Error al crear el usuario";
-      setError(msg);
+    } catch (err) {
+      setError(extraerMensajeError(err, "Error al crear el usuario"));
     } finally {
       setLoading(false);
     }
@@ -84,9 +84,8 @@ export default function EquipoPage() {
       await eliminarEmpleado(empleadoId);
       cargarEmpleados();
       alert("Empleado eliminado con éxito.");
-    } catch (err: any) {
-      const msg = err.response?.data?.detail || "Error al eliminar el empleado";
-      alert(msg);
+    } catch (err) {
+      alert(extraerMensajeError(err, "Error al eliminar el empleado"));
     }
   };
   if (isChecking) {
@@ -153,7 +152,8 @@ export default function EquipoPage() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full bg-body border border-border rounded-lg pl-9 pr-4 py-2 text-sm text-title focus:outline-none focus:border-main transition-colors"
-                    placeholder="••••••••"
+                    placeholder="Mínimo 8 caracteres"
+                    minLength={8}
                   />
                 </div>
               </div>

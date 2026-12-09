@@ -1,32 +1,53 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from uuid import UUID
+
+from app.core.webhooks import (
+    PREFIJOS_DISCORD,
+    PREFIJOS_SLACK,
+    es_webhook_discord_valido,
+    es_webhook_slack_valido,
+)
+from app.models.enums import RolUsuario
 
 
 class RegistroEmpresaCreate(BaseModel):
     """Datos para el alta de una nueva empresa y su administrador raíz."""
-    nombre_empresa: str
-    email: str
-    password: str
+    nombre_empresa: str = Field(min_length=1)
+    email: EmailStr
+    password: str = Field(min_length=8)
 
 
 class UsuarioBase(BaseModel):
     email: str
-    rol: str = "usuario"
+    rol: str = RolUsuario.USUARIO.value
 
-class UsuarioCreate(UsuarioBase):
+
+class UsuarioCreate(BaseModel):
     """Datos para la creación de un empleado por parte de un administrador."""
-    password: str
+    email: EmailStr
+    password: str = Field(min_length=8)
+    # Solo se admiten los roles definidos en el enum (antes era texto libre)
+    rol: RolUsuario = RolUsuario.USUARIO
+
+
+class UsuarioResumen(BaseModel):
+    """Vista mínima de un usuario para listados: sin webhooks ni preferencias personales."""
+    id: UUID
+    email: str
+    rol: str
+
+    model_config = ConfigDict(from_attributes=True)
+
 
 class UsuarioResponse(UsuarioBase):
-    """Esquema de respuesta al frontend; excluye la contraseña y expone los IDs."""
+    """Perfil completo del propio usuario (/me); excluye la contraseña."""
     id: UUID
     empresa_id: UUID
     discord_webhook: str | None = None
     slack_webhook: str | None = None
     recibir_alertas_email: bool | None = True
-    
-    class Config:
-        from_attributes = True
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class Token(BaseModel):
@@ -42,6 +63,24 @@ class AjustesUpdate(BaseModel):
     slack_webhook: str | None = None
     recibir_alertas_email: bool | None = True
 
+    @field_validator("discord_webhook")
+    @classmethod
+    def validar_discord(cls, valor: str | None) -> str | None:
+        if valor is None or not valor.strip():
+            return None  # cadena vacía = eliminar el webhook
+        if not es_webhook_discord_valido(valor):
+            raise ValueError(f"El webhook de Discord debe empezar por {PREFIJOS_DISCORD[0]}")
+        return valor.strip()
+
+    @field_validator("slack_webhook")
+    @classmethod
+    def validar_slack(cls, valor: str | None) -> str | None:
+        if valor is None or not valor.strip():
+            return None
+        if not es_webhook_slack_valido(valor):
+            raise ValueError(f"El webhook de Slack debe empezar por {PREFIJOS_SLACK[0]}")
+        return valor.strip()
+
 
 class EmpresaSMTPResponse(BaseModel):
     smtp_host: str | None = None
@@ -50,8 +89,7 @@ class EmpresaSMTPResponse(BaseModel):
     smtp_from: str | None = None
     has_password: bool = False
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class EmpresaSMTPUpdate(BaseModel):

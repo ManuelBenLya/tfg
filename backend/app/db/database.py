@@ -1,13 +1,10 @@
-import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-# Variable de entorno inyectada por Docker Compose; en local sin Docker,
-# usa las credenciales por defecto para desarrollo
-SQLALCHEMY_DATABASE_URL = os.getenv(
-    "DATABASE_URL", 
-    "postgresql://admin:password_segura@localhost:5432/sistema_it"
-)
+from app.core.config import settings
+
+# Una única fuente de configuración: app/core/config.py (variables de entorno o .env)
+SQLALCHEMY_DATABASE_URL = settings.DATABASE_URL
 
 engine = create_engine(SQLALCHEMY_DATABASE_URL)
 

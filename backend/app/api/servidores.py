@@ -8,7 +8,7 @@ from uuid import UUID
 
 from app.db.database import get_db
 from app.schemas.servidor import (
-    ServidorCreate, ServidorResponse, UmbralesUpdate, 
+    ServidorCreate, ServidorResponse, ServidorCreadoResponse, UmbralesUpdate,
     ServidorUpdate, AsignarUsuariosRequest, MensajeResponse
 )
 from app.crud import servidor as crud_servidor
@@ -54,27 +54,23 @@ def get_servidor_permitido(
     return servidor
 
 
-@router.post("/", response_model=ServidorResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/", response_model=ServidorCreadoResponse, status_code=status.HTTP_201_CREATED)
 def crear_servidor(
     servidor: ServidorCreate,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin)
 ):
     """Registra un nuevo servidor y devuelve el token de autenticación en texto plano (solo esta vez)."""
-    nuevo_servidor = crud_servidor.create_servidor(
-        db=db, 
-        servidor=servidor, 
+    nuevo_servidor, token_plano = crud_servidor.create_servidor(
+        db=db,
+        servidor=servidor,
         empresa_id=current_user.empresa_id,
         admin=current_user
     )
-    
-    # Guardamos el token plano antes de re-consultar, porque el CRUD lo expunge
-    # de la sesión y la re-consulta devolvería el hash SHA-256 almacenado en BD
-    token_limpio = nuevo_servidor.token_auth
-    servidor_fresco = db.query(Servidor).filter(Servidor.id == nuevo_servidor.id).first()
-    servidor_fresco.token_auth = token_limpio
-    
-    return servidor_fresco
+
+    # El token en claro solo existe en esta respuesta; el objeto ORM conserva el hash
+    datos = ServidorResponse.model_validate(nuevo_servidor).model_dump()
+    return ServidorCreadoResponse(**datos, token_auth=token_plano)
 
 
 @router.get("/", response_model=List[ServidorResponse])

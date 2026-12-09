@@ -79,6 +79,7 @@ El ecosistema conecta tres capas complementarias:
 ```text
 .
 ├── docker-compose.yml          # Orquestación de TimescaleDB, Backend y Frontend
+├── .env.example                # Plantilla de configuración y secretos (copiar a .env)
 ├── backend/                    # API RESTful (FastAPI)
 │   ├── app/
 │   │   ├── api/                # Enrutadores (usuarios, servidores, métricas, alertas)
@@ -91,7 +92,9 @@ El ecosistema conecta tres capas complementarias:
 │   ├── alembic/                # Historial de migraciones de base de datos
 │   ├── test/                   # Suite de pruebas (lógica, seguridad, integridad, carga)
 │   ├── Dockerfile              # Imagen Docker del Backend
-│   └── requirements.txt        # Dependencias de Python
+│   ├── docker-entrypoint.sh    # Aplica migraciones y arranca la API
+│   ├── requirements.txt        # Dependencias de Python
+│   └── requirements-dev.txt    # Dependencias de desarrollo y pruebas
 ├── frontend/                   # Interfaz de Usuario (Next.js)
 │   ├── src/
 │   │   ├── app/                # Rutas y páginas (Dashboard, Servidores, Alertas, Equipo, etc.)
@@ -135,17 +138,23 @@ La forma más rápida y reproducible de levantar todo el ecosistema (Base de dat
    cd tfg
    ```
 
-2. **Levantar los servicios:**
+2. **Configurar los secretos:** copia la plantilla y rellena `SECRET_KEY` y `MASTER_SECRET_KEY` con valores aleatorios (la API no arranca sin ellos):
+   ```bash
+   cp .env.example .env
+   python -c "import secrets; print(secrets.token_hex(32))"   # ejecútalo una vez por cada secreto
+   ```
+
+3. **Levantar los servicios** (el backend aplica automáticamente las migraciones de Alembic al arrancar):
    ```bash
    docker compose up --build -d
    ```
 
-3. **Verificar el estado de los contenedores:**
+4. **Verificar el estado de los contenedores:**
    ```bash
    docker compose ps
    ```
 
-4. **Acceso a los servicios:**
+5. **Acceso a los servicios:**
    - **Frontend (Panel Web):** [http://localhost:3000](http://localhost:3000)
    - **Backend (API REST):** [http://localhost:8000](http://localhost:8000)
    - **Documentación Interactiva Swagger:** [http://localhost:8000/docs](http://localhost:8000/docs)
@@ -186,6 +195,7 @@ docker run -d --name db_timescale -p 5432:5432 \
    ```bash
    pip install --no-cache-dir -r requirements.txt
    ```
+   Asegúrate de tener un `.env` (en la raíz del repositorio o en `backend/`) con `SECRET_KEY`, `MASTER_SECRET_KEY` y `DATABASE_URL`; puedes partir de `.env.example`.
 4. Aplica las migraciones de base de datos con Alembic:
    ```bash
    alembic upgrade head
@@ -235,11 +245,11 @@ docker run -d --name db_timescale -p 5432:5432 \
 
 ### 7.1 Creación de Empresa y Primer Administrador
 La plataforma funciona bajo un modelo multi-inquilino. Para inicializar una nueva organización:
-1. Emite una petición HTTP `POST` a `/api/usuarios/crear-empresa-master` pasando la cabecera `x-master-key` configurada en el sistema (por defecto: `clave-maestra-tfg-2026-secure`):
+1. Emite una petición HTTP `POST` a `/api/usuarios/crear-empresa-master` pasando en la cabecera `x-master-key` el valor de `MASTER_SECRET_KEY` que definiste en tu `.env`:
    ```bash
    curl -X POST "http://localhost:8000/api/usuarios/crear-empresa-master" \
      -H "Content-Type: application/json" \
-     -H "x-master-key: clave-maestra-tfg-2026-secure" \
+     -H "x-master-key: <tu MASTER_SECRET_KEY>" \
      -d '{
        "nombre_empresa": "Mi Empresa IT",
        "email": "admin@empresa.com",
@@ -275,31 +285,40 @@ La plataforma funciona bajo un modelo multi-inquilino. Para inicializar una nuev
 
 ## 8. Variables de Entorno
 
-Puedes personalizar la configuración del sistema mediante un archivo `.env` en la raíz o en el directorio `backend/`:
+La configuración se define en un archivo `.env` en la raíz del repositorio (lo usan tanto Docker Compose como el backend en local) o en `backend/`. Parte de la plantilla `.env.example`; el `.env` está en `.gitignore` y **nunca** debe subirse al repositorio.
 
 | Variable | Descripción | Valor por Defecto |
 | :--- | :--- | :--- |
-| `DATABASE_URL` | Cadena de conexión a PostgreSQL/TimescaleDB | `postgresql://db_user:db_password@localhost:5432/app_db` |
-| `SECRET_KEY` | Clave secreta para la firma criptográfica de tokens JWT | *(Clave generada en config.py)* |
+| `SECRET_KEY` | Clave secreta para la firma de tokens JWT (mínimo 32 caracteres) | **Obligatoria**, sin valor por defecto |
+| `MASTER_SECRET_KEY` | Clave maestra para el aprovisionamiento de empresas SaaS (mínimo 16 caracteres) | **Obligatoria**, sin valor por defecto |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Credenciales de la base de datos en Docker Compose | `db_user` / `db_password` / `app_db` |
+| `DATABASE_URL` | Cadena de conexión para el backend fuera de Docker (en Docker se construye a partir de `POSTGRES_*`) | `postgresql://db_user:db_password@localhost:5432/app_db` |
 | `ALGORITHM` | Algoritmo de firma de tokens | `HS256` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Tiempo de validez del token de sesión | `30` |
-| `MASTER_SECRET_KEY` | Clave maestra para el aprovisionamiento de empresas SaaS | `clave-maestra-tfg-2026-secure` |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` | SMTP global para alertas (cada empresa puede configurar el suyo) | `smtp.gmail.com` / `587` / vacío / vacío / `alertas@sitem.com` |
 | `NEXT_PUBLIC_API_URL` | URL de la API accesible desde el frontend | `http://localhost:8000` |
 
 ---
 
 ## 9. Pruebas
 
-El proyecto incluye un conjunto de pruebas automatizadas con **Pytest** y pruebas de rendimiento con **Locust**:
+El proyecto incluye pruebas automatizadas con **Pytest** que atacan la API real (FastAPI `TestClient` sobre SQLite en memoria, sin necesidad de PostgreSQL) y pruebas de rendimiento con **Locust**:
+
+- `test/integridad/`: aislamiento multi-tenant (una empresa no puede leer ni modificar recursos de otra).
+- `test/logica/`: motor de alertas (valores límite, detección de varias métricas a la vez, debouncing por categoría).
+- `test/seguridad/`: hash de contraseñas y tokens, roles (RBAC), validación de entradas (webhooks, roles, emails), datos que no deben exponerse y configuración obligatoria de secretos.
 
 ```bash
 cd backend
 
-# Ejecución de pruebas unitarias, de lógica y seguridad
-pytest test/ -v
+# Instalar dependencias de desarrollo (incluye pytest)
+pip install -r requirements-dev.txt
 
-# Ejecución de pruebas de carga con Locust
-locust -f test/carga/locustfile.py --host=http://localhost:8000
+# Ejecución de toda la batería de pruebas
+pytest -v
+
+# Pruebas de carga con Locust (pip install locust); los tokens se pasan por variable de entorno
+SMI_AGENT_TOKENS="<token1>,<token2>" locust -f test/carga/locustfile.py --host=http://localhost:8000
 ```
 
 ---

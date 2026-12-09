@@ -5,13 +5,16 @@ export interface Servidor {
   nombre: string;
   ip_direccion: string;
   estado: string;
-  empresa_id: number;
-  token_auth?: string;
   umbral_cpu?: number;
   umbral_ram?: number;
   umbral_disco?: number;
   umbral_red?: number;
   usuarios_con_acceso?: any[];
+}
+
+// Respuesta del alta: es el único momento en que la API devuelve el token en claro
+export interface ServidorCreado extends Servidor {
+  token_auth: string;
 }
 
 export interface UmbralesPayload {
@@ -26,8 +29,8 @@ export const getServidores = async (): Promise<Servidor[]> => {
   return response.data;
 };
 
-export const crearServidor = async (data: { nombre: string; ip_direccion: string; estado?: string }) => {
-  const response = await api.post('/servidores/', data);
+export const crearServidor = async (data: { nombre: string; ip_direccion: string; estado?: string }): Promise<ServidorCreado> => {
+  const response = await api.post<ServidorCreado>('/servidores/', data);
   return response.data;
 };
 

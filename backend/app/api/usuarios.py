@@ -2,10 +2,10 @@ from fastapi import APIRouter, Depends, HTTPException, status, Header
 from sqlalchemy.orm import Session
 from fastapi.security import OAuth2PasswordRequestForm
 from datetime import timedelta
-import os
+import hmac
 
 from app.db.database import get_db, SessionLocal
-from app.schemas.usuario import UsuarioCreate, UsuarioResponse, Token, RegistroEmpresaCreate, AjustesUpdate, EmpresaSMTPResponse, EmpresaSMTPUpdate
+from app.schemas.usuario import UsuarioCreate, UsuarioResponse, UsuarioResumen, Token, RegistroEmpresaCreate, AjustesUpdate, EmpresaSMTPResponse, EmpresaSMTPUpdate
 from app.crud import usuario as crud_usuario
 from app.core.config import settings
 from app.core.security import create_access_token, ACCESS_TOKEN_EXPIRE_MINUTES
@@ -14,9 +14,18 @@ from app.api.deps import get_current_user, require_admin
 from app.models.models import Usuario, Empresa
 from app.models.enums import RolUsuario
 from typing import List
+from uuid import UUID
 
 router = APIRouter()
-MASTER_SECRET_KEY = settings.MASTER_SECRET_KEY
+
+
+def verificar_clave_maestra(x_master_key: str) -> None:
+    """Compara la clave maestra en tiempo constante (evita ataques de temporización)."""
+    if not hmac.compare_digest(x_master_key.encode(), settings.MASTER_SECRET_KEY.encode()):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acceso denegado: Clave maestra de plataforma inválida."
+        )
 
 
 # -------------------------------------------------------------------
@@ -33,11 +42,7 @@ def crear_empresa_por_superadmin(
     Permite dar de alta una nueva empresa y a su Administrador raíz
     mediante una clave maestra de infraestructura enviada por header HTTP.
     """
-    if x_master_key != MASTER_SECRET_KEY:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, 
-            detail="Acceso denegado: Clave maestra de plataforma inválida."
-        )
+    verificar_clave_maestra(x_master_key)
 
     if crud_usuario.get_usuario_by_email(db, email=datos.email):
         raise HTTPException(status_code=400, detail="El email del administrador ya está registrado.")
@@ -55,7 +60,7 @@ def crear_empresa_por_superadmin(
     nuevo_admin = Usuario(
         email=datos.email,
         password_hash=get_password_hash(datos.password),
-        rol=RolUsuario.ADMIN,
+        rol=RolUsuario.ADMIN.value,
         empresa_id=nueva_empresa.id
     )
     db.add(nuevo_admin)
@@ -88,7 +93,7 @@ def crear_empleado(
     nuevo_usuario = Usuario(
         email=usuario.email,
         password_hash=get_password_hash(usuario.password),
-        rol=usuario.rol,
+        rol=usuario.rol.value,
         empresa_id=current_user.empresa_id
     )
     
@@ -132,7 +137,7 @@ def read_users_me(current_user: Usuario = Depends(get_current_user)):
     return current_user
 
 
-@router.get("/empleados", response_model=List[UsuarioResponse])
+@router.get("/empleados", response_model=List[UsuarioResumen])
 def listar_empleados(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin)
@@ -209,7 +214,7 @@ def actualizar_smtp_empresa(
 # -------------------------------------------------------------------
 @router.delete("/empresa-master/{empresa_id}", status_code=status.HTTP_200_OK)
 def eliminar_empresa_por_superadmin(
-    empresa_id: str,  # str porque el modelo usa UUID como tipo de clave primaria
+    empresa_id: UUID,  # tipado como UUID: un id mal formado devuelve 422 en vez de un error de BD
     x_master_key: str = Header(...),
     db: Session = Depends(get_db)
 ):
@@ -217,8 +222,7 @@ def eliminar_empresa_por_superadmin(
     Endpoint exclusivo para el Superadmin.
     Elimina una empresa y, por cascada ORM, todos sus usuarios, servidores y métricas.
     """
-    if x_master_key != MASTER_SECRET_KEY:
-        raise HTTPException(status_code=403, detail="Clave maestra de plataforma inválida.")
+    verificar_clave_maestra(x_master_key)
     
     empresa = db.query(Empresa).filter(Empresa.id == empresa_id).first()
     if not empresa:
@@ -234,7 +238,7 @@ def eliminar_empresa_por_superadmin(
 # -------------------------------------------------------------------
 @router.delete("/empleados/{usuario_id}", status_code=status.HTTP_200_OK)
 def eliminar_empleado(
-    usuario_id: str,
+    usuario_id: UUID,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin)
 ):

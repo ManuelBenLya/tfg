@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Server, X, Plus, Copy, CheckCircle2, AlertCircle } from 'lucide-react';
 
 import { crearServidor } from '@/services/servidorService';
+import { extraerMensajeError } from '@/services/api';
 
 interface ModalNuevoServidorProps {
   onClose: () => void;
@@ -30,9 +31,8 @@ export default function ModalNuevoServidor({ onClose, onSuccess }: ModalNuevoSer
       });
       setTokenGenerado(data.token_auth);
       onSuccess(); // Recarga la tabla de fondo
-    } catch (err: any) {
-      const msg = err.response?.data?.detail || 'Error al registrar el servidor o fallo de conexión.';
-      setError(msg);
+    } catch (err) {
+      setError(extraerMensajeError(err, 'Error al registrar el servidor o fallo de conexión.'));
     } finally {
       setIsSubmitting(false);
     }

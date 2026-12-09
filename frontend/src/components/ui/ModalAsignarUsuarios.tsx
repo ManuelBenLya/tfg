@@ -26,7 +26,7 @@ export default function ModalAsignarUsuarios({ servidorId, nombreServidor, usuar
       try {
         const dataEmpleados = await getEmpleados();
         // Excluimos admins de la lista porque ya tienen acceso global implícito a todos los servidores
-        const filtrados = dataEmpleados.filter((emp: any) => emp.rol !== 'admin' && emp.rol !== 'superadmin');
+        const filtrados = dataEmpleados.filter((emp: any) => emp.rol !== 'admin');
         setEmpleados(filtrados);
       } catch (error) {
         console.error("Error al cargar empleados", error);

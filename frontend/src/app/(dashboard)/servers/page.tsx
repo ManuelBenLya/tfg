@@ -138,14 +138,13 @@ export default function ServersPage() {
                 <th className="py-3.5 px-6 font-semibold">Servidor / Nodo</th>
                 <th className="py-3.5 px-6 font-semibold">Dirección IP</th>
                 <th className="py-3.5 px-6 font-semibold">Estado</th>
-                <th className="py-3.5 px-6 font-semibold">Token (Auth)</th> 
                 <th className="py-3.5 px-6 font-semibold text-right">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border text-sm">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-light">
+                  <td colSpan={4} className="py-12 text-center text-light">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <Loader2 size={24} className="animate-spin text-main" />
                       <p>Cargando inventario de servidores...</p>
@@ -154,7 +153,7 @@ export default function ServersPage() {
                 </tr>
               ) : filteredServers.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-light">
+                  <td colSpan={4} className="py-12 text-center text-light">
                     No se encontraron servidores que coincidan con la búsqueda.
                   </td>
                 </tr>
@@ -181,11 +180,6 @@ export default function ServersPage() {
                           <XCircle size={14} /> Offline
                         </span>
                       )}
-                    </td>
-                    <td className="py-4 px-6 font-mono text-xs text-light">
-                      <span className="bg-body border border-border px-2 py-1 rounded">
-                        {srv.token_auth ? `${srv.token_auth.slice(0, 8)}***` : 'N/A'}
-                      </span>
                     </td>
                     <td className="py-4 px-6 text-right">
                     <div className="flex items-center justify-end gap-2">

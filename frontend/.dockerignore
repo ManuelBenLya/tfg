@@ -1,0 +1,5 @@
+# Las dependencias se instalan dentro de la imagen (binarios de otra plataforma romperían el build)
+node_modules/
+.next/
+out/
+.env*

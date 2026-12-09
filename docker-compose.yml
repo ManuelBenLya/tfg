@@ -1,3 +1,4 @@
+# Antes de levantar los servicios: cp .env.example .env  (y rellena los secretos)
 services:
   db:
     image: timescale/timescaledb:latest-pg15
@@ -11,6 +12,13 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # -h 127.0.0.1 fuerza TCP: durante la inicialización la imagen levanta un servidor
+      # temporal solo por socket Unix, y no queremos darlo por "listo" en ese momento
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   backend:
     build: 
@@ -21,9 +29,18 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     environment:
-      - DATABASE_URL=${DATABASE_URL:-postgresql://db_user:db_password@db:5432/app_db}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-db_user}:${POSTGRES_PASSWORD:-db_password}@db:5432/${POSTGRES_DB:-app_db}
+      # Secretos obligatorios: docker compose se detiene con un error si no están definidos en .env
+      - SECRET_KEY=${SECRET_KEY:?Define SECRET_KEY en el archivo .env (ver .env.example)}
+      - MASTER_SECRET_KEY=${MASTER_SECRET_KEY:?Define MASTER_SECRET_KEY en el archivo .env (ver .env.example)}
+      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-alertas@sitem.com}
     
   frontend:
     build:

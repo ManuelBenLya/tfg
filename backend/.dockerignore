@@ -1,0 +1,9 @@
+# Evita copiar a la imagen secretos, entornos virtuales y artefactos locales
+.env
+.env.*
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+test/

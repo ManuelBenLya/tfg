@@ -5,6 +5,8 @@ from datetime import datetime
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from app.core.config import settings
+from app.core.webhooks import es_webhook_discord_valido, es_webhook_slack_valido
+from app.models.enums import RolUsuario
 from app.models.models import Usuario, Servidor
 
 logger = logging.getLogger("uvicorn.error")
@@ -17,12 +19,12 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
     """
     admins = db.query(Usuario).filter(
         Usuario.empresa_id == servidor.empresa_id,
-        Usuario.rol.in_(["admin", "superadmin"])
+        Usuario.rol == RolUsuario.ADMIN.value
     ).all()
 
     tecnicos = db.query(Usuario).join(Usuario.servidores_supervisados).filter(
         Usuario.empresa_id == servidor.empresa_id,
-        Usuario.rol == "usuario",
+        Usuario.rol == RolUsuario.USUARIO.value,
         Servidor.id == servidor.id
     ).all()
 
@@ -32,7 +34,8 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
     logger.info(f"Notificando alerta a {len(usuarios_a_notificar)} usuarios para el servidor {servidor.nombre}")
 
     for user in usuarios_a_notificar:
-        if user.discord_webhook and user.discord_webhook.strip():
+        # Solo dominios oficiales (protección SSRF también para URLs guardadas antes de validar)
+        if es_webhook_discord_valido(user.discord_webhook):
             try:
                 payload = {
                     "embeds": [
@@ -54,7 +57,7 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
             except Exception as e:
                 logger.error(f"Error al enviar notificación a Discord para {user.email}: {e}")
 
-        if user.slack_webhook and user.slack_webhook.strip():
+        if es_webhook_slack_valido(user.slack_webhook):
             try:
                 payload = {
                     "text": f"🚨 *ALERTA DE INFRAESTRUCTURA (SITEM)* 🚨\n*Servidor:* {servidor.nombre} (IP: {servidor.ip_direccion})\n*Detalle:* {mensaje}\n*Fecha:* {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}"

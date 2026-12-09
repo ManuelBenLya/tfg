@@ -1,7 +1,7 @@
-from pydantic import BaseModel
-from typing import Optional, List
+from pydantic import BaseModel, ConfigDict
+from typing import List
 from uuid import UUID
-from app.schemas.usuario import UsuarioResponse
+from app.schemas.usuario import UsuarioResumen
 
 
 class ServidorBase(BaseModel):
@@ -14,19 +14,25 @@ class ServidorCreate(ServidorBase):
     pass
 
 class ServidorResponse(ServidorBase):
-    """Esquema de respuesta que incluye el ID, token y umbrales configurados."""
+    """
+    Esquema de respuesta para listados. No incluye token_auth: en BD solo se guarda
+    su hash y no tiene sentido exponerlo. Los usuarios con acceso se devuelven en
+    formato resumido (sin webhooks, que son secretos de cada usuario).
+    """
     id: UUID
+
+    umbral_cpu: float | None = 90.0
+    umbral_ram: float | None = 16000.0
+    umbral_disco: float | None = 90.0
+    umbral_red: float | None = 500.0
+
+    usuarios_con_acceso: List[UsuarioResumen] = []
+
+    model_config = ConfigDict(from_attributes=True)
+
+class ServidorCreadoResponse(ServidorResponse):
+    """Respuesta exclusiva del alta: incluye el token en claro, que solo se muestra esta vez."""
     token_auth: str
-    
-    umbral_cpu: Optional[float] = 90.0
-    umbral_ram: Optional[float] = 16000.0
-    umbral_disco: Optional[float] = 90.0
-    umbral_red: Optional[float] = 500.0
-    
-    usuarios_con_acceso: Optional[List[UsuarioResponse]] = []
-    
-    class Config:
-        from_attributes = True
 
 class UmbralesUpdate(BaseModel):
     umbral_cpu: float
