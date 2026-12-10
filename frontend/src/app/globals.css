@@ -2,35 +2,79 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Estilo "consola": fondo grafito, bordes finos, cifras en monoespaciada y un único color
+ * de acento. Cada color se guarda como canales RGB para admitir opacidad (bg-ok/10).
+ * El tema oscuro es el predeterminado; el claro mantiene la misma estructura.
+ */
 @layer base {
-  /* TUS COLORES: MODO CLARO */
   :root {
-    --main-color: #1083D6;
-    --title-color: #2A3B47;
-    --text-color: #697477;
-    --light-text-color: #A0A7AC;
-    --body-color: #FBFBFE;
-    
-    /* Variables de apoyo para que las tarjetas destaquen sobre el body */
-    --surface-color: #FFFFFF; 
-    --border-color: #e2e8f0;
+    --c-main: 3 105 161;        /* #0369A1 */
+    --c-on-main: 255 255 255;
+    --c-title: 14 18 24;        /* #0E1218 */
+    --c-text: 43 51 61;         /* #2B333D */
+    --c-light: 91 103 118;      /* #5B6776 */
+    --c-body: 244 246 248;      /* #F4F6F8 */
+    --c-sidebar: 250 251 252;   /* #FAFBFC */
+    --c-surface: 255 255 255;
+    --c-raised: 236 240 244;    /* #ECF0F4 */
+    --c-border: 218 223 230;    /* #DADFE6 */
+    --c-ok: 14 122 82;          /* #0E7A52 */
+    --c-warn: 150 88 0;         /* #965800 */
+    --c-danger: 196 43 43;      /* #C42B2B */
+    color-scheme: light;
   }
 
-  /* MODO OSCURO (Equivalentes armónicos) */
   .dark {
-    --main-color: #818cf8;       /* Azul índigo suave */
-    --title-color: #f1f5f9;      /* Blanco roto para títulos */
-    --text-color: #94a3b8;       /* Gris azulado para texto */
-    --light-text-color: #64748b; /* Gris más oscuro para detalles */
-    --body-color: #0b0f19;       /* Fondo oscuro */
-    
-    --surface-color: #151f32;    /* Fondo de tarjetas oscuro */
-    --border-color: #1e293b;
+    --c-main: 76 194 255;       /* #4CC2FF */
+    --c-on-main: 11 14 19;
+    --c-title: 242 245 248;     /* #F2F5F8 */
+    --c-text: 213 220 228;      /* #D5DCE4 */
+    --c-light: 133 146 163;     /* #8592A3 */
+    --c-body: 11 14 19;         /* #0B0E13 */
+    --c-sidebar: 14 18 24;      /* #0E1218 */
+    --c-surface: 18 24 33;      /* #121821 */
+    --c-raised: 22 30 41;       /* #161E29 */
+    --c-border: 30 39 51;       /* #1E2733 */
+    --c-ok: 61 220 151;         /* #3DDC97 */
+    --c-warn: 255 181 71;       /* #FFB547 */
+    --c-danger: 255 107 107;    /* #FF6B6B */
+    color-scheme: dark;
   }
 
   body {
-    background-color: var(--body-color);
-    color: var(--text-color);
-    transition: background-color 0.3s ease, color 0.3s ease;
+    @apply bg-body text-text font-sans antialiased;
   }
+
+  ::selection {
+    background: rgb(var(--c-main) / 0.3);
+  }
+}
+
+@layer components {
+  .panel { @apply bg-surface border border-border rounded-md; }
+  .etiqueta { @apply font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-light; }
+  .titulo-panel { @apply font-mono text-xs font-medium uppercase tracking-[0.08em] text-text; }
+
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded px-3.5 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50; }
+  .btn-primario { @apply btn bg-main text-on-main hover:bg-main/90; }
+  .btn-secundario { @apply btn border border-border text-text hover:bg-raised hover:text-title; }
+  .btn-peligro { @apply btn border border-danger/40 text-danger hover:bg-danger/10; }
+  .btn-icono { @apply inline-flex items-center justify-center rounded p-2 text-light transition-colors hover:bg-raised hover:text-title disabled:pointer-events-none disabled:opacity-30; }
+
+  .input { @apply w-full rounded border border-border bg-body px-3 py-2 text-sm text-title placeholder:text-light/70 focus:border-main focus:outline-none focus:ring-1 focus:ring-main/40 disabled:cursor-not-allowed disabled:opacity-60; }
+
+  .tabla { @apply w-full border-separate border-spacing-0 text-sm; }
+  .tabla thead th { @apply etiqueta whitespace-nowrap border-b border-border px-3 py-2.5 text-left; }
+  .tabla tbody td,
+  .tabla tbody th { @apply border-b border-border px-3 py-2.5 text-left font-normal text-text; }
+  .tabla tbody tr:last-child td,
+  .tabla tbody tr:last-child th { @apply border-b-0; }
+  .tabla tbody tr:hover td,
+  .tabla tbody tr:hover th { @apply bg-raised/40; }
+
+  .aviso { @apply rounded border px-3 py-2.5 text-sm; }
+  .aviso-error { @apply aviso border-danger/30 bg-danger/10 text-danger; }
+  .aviso-ok { @apply aviso border-ok/30 bg-ok/10 text-ok; }
+  .aviso-warn { @apply aviso border-warn/30 bg-warn/10 text-warn; }
 }

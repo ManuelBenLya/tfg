@@ -1,14 +1,19 @@
 "use client";
 
 import { useState } from 'react';
-import { Server, Plus, Search, CheckCircle2, XCircle, Settings, Loader2, Users, FileText, Pencil, Trash2, KeyRound } from 'lucide-react';
+import { FileText, KeyRound, ListChecks, Loader2, Pencil, Plus, Search, SlidersHorizontal, Trash2, Users } from 'lucide-react';
 
+import { ESTADOS_PROBLEMA, EstadoServidor } from '@/components/ui/Estado';
 import ModalAsignarUsuarios from '@/components/ui/ModalAsignarUsuarios';
 import ModalNuevoServidor from '@/components/ui/ModalNuevoServidor';
+import ModalServicios from '@/components/ui/ModalServicios';
 import ModalToken from '@/components/ui/ModalToken';
 import ModalUmbrales from '@/components/ui/ModalUmbrales';
+import { CabeceraPagina } from '@/components/ui/Panel';
+import { useAhora } from '@/hooks/useAhora';
 import { useCarga } from '@/hooks/useCarga';
 import { extraerMensajeError } from '@/services/api';
+import { getVigilados } from '@/services/servicioService';
 import {
   descargarReportePdf,
   eliminarServidor,
@@ -18,20 +23,34 @@ import {
   type Servidor,
 } from '@/services/servidorService';
 import { useUsuarioActual } from '@/services/sesion';
+import type { ServicioVigilado } from '@/services/tipos';
 
-const claseBoton =
-  'inline-flex items-center justify-center p-2 text-light hover:bg-body border border-transparent hover:border-border rounded-lg transition-colors shadow-sm';
+function ResumenServicios({ vigilados }: { vigilados: ServicioVigilado[] }) {
+  if (vigilados.length === 0) return <span className="text-light">—</span>;
+  const problemas = vigilados.filter((s) => s.estado && ESTADOS_PROBLEMA.includes(s.estado)).length;
+  return (
+    <span className="whitespace-nowrap font-mono text-xs">
+      <span className="text-text">{vigilados.length} vigilados</span>
+      {problemas > 0
+        ? <span className="font-bold text-danger"> · {problemas} ✕</span>
+        : <span className="text-ok"> · ok</span>}
+    </span>
+  );
+}
 
 export default function ServersPage() {
   const usuario = useUsuarioActual();
   const esAdmin = usuario?.rol === 'admin';
+  const ahora = useAhora();
 
   const servidores = useCarga(getServidores, 'servidores', 15000);
+  const vigilados = useCarga(() => getVigilados(), 'vigilados-todos', 20000);
   const lista = servidores.datos ?? [];
 
   const [busqueda, setBusqueda] = useState('');
   const [servidorEditando, setServidorEditando] = useState<Servidor | null>(null);
   const [servidorAsignando, setServidorAsignando] = useState<Servidor | null>(null);
+  const [servidorServicios, setServidorServicios] = useState<Servidor | null>(null);
   const [mostrarModalNuevo, setMostrarModalNuevo] = useState(false);
   const [tokenNuevo, setTokenNuevo] = useState<{ nombre: string; token: string } | null>(null);
   const [descargando, setDescargando] = useState<string | null>(null);
@@ -56,12 +75,13 @@ export default function ServersPage() {
   };
 
   const handleEliminarServidor = async (servidor: Servidor) => {
-    if (!window.confirm(`¿Seguro que quieres eliminar "${servidor.nombre}"? Se borrarán todas sus métricas y alertas, y no se puede deshacer.`)) {
+    if (!window.confirm(`¿Seguro que quieres eliminar "${servidor.nombre}"? Se borrarán todas sus métricas, alertas y servicios vigilados, y no se puede deshacer.`)) {
       return;
     }
     try {
       await eliminarServidor(servidor.id);
       servidores.recargar();
+      vigilados.recargar();
     } catch (error) {
       alert(extraerMensajeError(error, 'Error al eliminar el servidor.'));
     }
@@ -100,149 +120,140 @@ export default function ServersPage() {
     srv.estado.toLowerCase().includes(texto),
   );
   const online = lista.filter((s) => s.estado === 'Online').length;
+  const vigiladosPorServidor = new Map<string, ServicioVigilado[]>();
+  for (const servicio of vigilados.datos ?? []) {
+    vigiladosPorServidor.set(servicio.servidor_id, [...(vigiladosPorServidor.get(servicio.servidor_id) ?? []), servicio]);
+  }
 
   return (
-    <div className="space-y-6 relative">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold text-title">Inventario de Servidores</h1>
-          <p className="text-text mt-1">Gestión, estado y configuración de los nodos de la infraestructura.</p>
-        </div>
-
+    <div className="mx-auto flex max-w-[1500px] flex-col gap-5">
+      <CabeceraPagina ruta="Infraestructura / Servidores" titulo="Servidores" descripcion="Estado, servicios y configuración de cada nodo.">
         {esAdmin && (
-          <button
-            onClick={() => setMostrarModalNuevo(true)}
-            className="flex items-center justify-center gap-2 bg-main hover:bg-opacity-90 text-white px-4 py-2.5 rounded-lg font-medium transition-all shadow-sm"
-          >
-            <Plus size={18} />
-            <span>Añadir Servidor</span>
+          <button onClick={() => setMostrarModalNuevo(true)} className="btn-primario">
+            <Plus size={16} /> Añadir servidor
           </button>
         )}
-      </header>
+      </CabeceraPagina>
 
-      <div className="bg-surface p-4 rounded-xl border border-border shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="relative w-full sm:w-96">
-          <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-light" />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative w-full sm:w-80">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-light" aria-hidden="true" />
           <input
-            type="text"
+            type="search"
             placeholder="Buscar por nombre, IP o estado..."
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
-            className="w-full bg-body border border-border rounded-lg pl-10 pr-4 py-2 text-title text-sm focus:outline-none focus:border-main transition-colors"
+            className="input bg-surface pl-9"
+            aria-label="Buscar servidor"
           />
         </div>
-
-        <div className="flex items-center gap-3 text-xs text-light">
-          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Online ({online})</span>
-          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-red-500"></span> Offline ({lista.length - online})</span>
-        </div>
+        <span className="font-mono text-xs text-light">
+          <span className="text-ok">● {online} online</span> · <span>○ {lista.length - online} offline</span>
+        </span>
       </div>
 
       {servidores.error ? (
-        <div className="bg-red-500/10 border border-red-500/20 text-red-500 text-sm p-3 rounded-lg">
-          {extraerMensajeError(servidores.error, 'No se pudo cargar el inventario de servidores.')}
-        </div>
+        <div className="aviso-error">{extraerMensajeError(servidores.error, 'No se pudo cargar el inventario de servidores.')}</div>
       ) : null}
 
-      <div className="bg-surface rounded-xl border border-border shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-border bg-body/50 text-light text-xs uppercase tracking-wider">
-                <th className="py-3.5 px-6 font-semibold">Servidor / Nodo</th>
-                <th className="py-3.5 px-6 font-semibold">Dirección IP</th>
-                <th className="py-3.5 px-6 font-semibold">Estado</th>
-                <th className="py-3.5 px-6 font-semibold text-right">Acciones</th>
+      <div className="panel overflow-x-auto">
+        <table className="tabla">
+          <thead>
+            <tr>
+              <th scope="col" className="!pl-4">Servidor</th>
+              <th scope="col">Dirección IP</th>
+              <th scope="col">Estado</th>
+              <th scope="col">Servicios</th>
+              <th scope="col" className="!pr-4 text-right">Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {servidores.cargando ? (
+              <tr>
+                <td colSpan={5} className="py-12 text-center text-light">
+                  <Loader2 size={22} className="mx-auto mb-2 animate-spin text-main" />
+                  Cargando servidores...
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-border text-sm">
-              {servidores.cargando ? (
-                <tr>
-                  <td colSpan={4} className="py-12 text-center text-light">
-                    <div className="flex flex-col items-center justify-center gap-2">
-                      <Loader2 size={24} className="animate-spin text-main" />
-                      <p>Cargando inventario de servidores...</p>
+            ) : filtrados.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="py-12 text-center text-light">
+                  {lista.length === 0
+                    ? (esAdmin ? 'Todavía no hay servidores. Pulsa «Añadir servidor» para registrar el primero.' : 'Aún no tienes servidores asignados.')
+                    : 'Ningún servidor coincide con la búsqueda.'}
+                </td>
+              </tr>
+            ) : (
+              filtrados.map((srv) => (
+                <tr key={srv.id}>
+                  <th scope="row" className="!pl-4">
+                    <span className="block font-medium text-title">{srv.nombre}</span>
+                    <span className="block font-mono text-[11px] text-light">
+                      CPU {srv.umbral_cpu ?? 90}% · RAM {srv.umbral_ram ?? 90}% · disco {srv.umbral_disco ?? 90}% · red {srv.umbral_red ?? 500} ms
+                    </span>
+                  </th>
+                  <td className="font-mono text-xs">{srv.ip_direccion}</td>
+                  <td><EstadoServidor estado={srv.estado} /></td>
+                  <td><ResumenServicios vigilados={vigiladosPorServidor.get(srv.id) ?? []} /></td>
+                  <td className="!pr-4">
+                    <div className="flex items-center justify-end gap-0.5">
+                      <button
+                        onClick={() => setServidorServicios(srv)}
+                        title={esAdmin ? 'Ver servicios y elegir cuáles vigilar' : 'Ver servicios'}
+                        aria-label={`Servicios de ${srv.nombre}`}
+                        className="btn-icono"
+                      >
+                        <ListChecks size={17} />
+                      </button>
+                      <button
+                        onClick={() => handleDownloadPDF(srv)}
+                        disabled={descargando === srv.id}
+                        title="Descargar informe PDF (últimas 24 h)"
+                        aria-label={`Informe PDF de ${srv.nombre}`}
+                        className="btn-icono"
+                      >
+                        {descargando === srv.id ? <Loader2 size={17} className="animate-spin" /> : <FileText size={17} />}
+                      </button>
+
+                      {esAdmin && (
+                        <>
+                          <button onClick={() => handleRenombrarServidor(srv)} title="Renombrar" aria-label={`Renombrar ${srv.nombre}`} className="btn-icono">
+                            <Pencil size={17} />
+                          </button>
+                          <button onClick={() => setServidorAsignando(srv)} title="Asignar técnicos" aria-label={`Asignar técnicos a ${srv.nombre}`} className="btn-icono">
+                            <Users size={17} />
+                          </button>
+                          <button onClick={() => setServidorEditando(srv)} title="Umbrales de alerta" aria-label={`Umbrales de ${srv.nombre}`} className="btn-icono">
+                            <SlidersHorizontal size={17} />
+                          </button>
+                          <button onClick={() => handleRegenerarToken(srv)} title="Generar un token nuevo para el agente" aria-label={`Nuevo token para ${srv.nombre}`} className="btn-icono">
+                            <KeyRound size={17} />
+                          </button>
+                          <span className="mx-1 h-5 w-px bg-border" aria-hidden="true" />
+                          <button onClick={() => handleEliminarServidor(srv)} title="Eliminar servidor" aria-label={`Eliminar ${srv.nombre}`} className="btn-icono hover:!bg-danger/10 hover:!text-danger">
+                            <Trash2 size={17} />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </td>
                 </tr>
-              ) : filtrados.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="py-12 text-center text-light">
-                    {lista.length === 0 ? 'Todavía no hay servidores registrados.' : 'No se encontraron servidores que coincidan con la búsqueda.'}
-                  </td>
-                </tr>
-              ) : (
-                filtrados.map((srv) => (
-                  <tr key={srv.id} className="hover:bg-body/30 transition-colors">
-                    <td className="py-4 px-6 font-medium text-title">
-                      <div className="flex items-center gap-3">
-                        <div className="p-2 bg-body rounded-lg border border-border text-main">
-                          <Server size={18} />
-                        </div>
-                        <div>
-                          <p>{srv.nombre}</p>
-                          <span className="text-xs text-light font-normal">
-                            Umbrales: CPU {srv.umbral_cpu ?? 90}% · RAM {srv.umbral_ram ?? 90}% · Disco {srv.umbral_disco ?? 90}% · Red {srv.umbral_red ?? 500} ms
-                          </span>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-4 px-6 text-text font-mono text-xs">{srv.ip_direccion}</td>
-                    <td className="py-4 px-6">
-                      {srv.estado.toLowerCase() === 'online' ? (
-                        <span className="inline-flex items-center gap-1.5 text-emerald-500 bg-emerald-500/10 px-2.5 py-1 rounded-full text-xs font-medium">
-                          <CheckCircle2 size={14} /> Online
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 text-red-500 bg-red-500/10 px-2.5 py-1 rounded-full text-xs font-medium">
-                          <XCircle size={14} /> Offline
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-4 px-6 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          onClick={() => handleDownloadPDF(srv)}
-                          disabled={descargando === srv.id}
-                          title="Descargar informe PDF (últimas 24 h)"
-                          className={`${claseBoton} hover:text-emerald-500 disabled:opacity-50`}
-                        >
-                          {descargando === srv.id ? <Loader2 size={18} className="animate-spin" /> : <FileText size={18} />}
-                        </button>
-
-                        {esAdmin ? (
-                          <>
-                            <button onClick={() => handleRenombrarServidor(srv)} title="Renombrar servidor" className={`${claseBoton} hover:text-title`}>
-                              <Pencil size={18} />
-                            </button>
-                            <button onClick={() => setServidorAsignando(srv)} title="Asignar técnicos" className={`${claseBoton} hover:text-blue-500`}>
-                              <Users size={18} />
-                            </button>
-                            <button onClick={() => setServidorEditando(srv)} title="Configurar umbrales" className={`${claseBoton} hover:text-main`}>
-                              <Settings size={18} />
-                            </button>
-                            <button onClick={() => handleRegenerarToken(srv)} title="Generar un token nuevo para el agente" className={`${claseBoton} hover:text-amber-500`}>
-                              <KeyRound size={18} />
-                            </button>
-
-                            <div className="w-px h-5 bg-border mx-1"></div>
-
-                            <button onClick={() => handleEliminarServidor(srv)} title="Eliminar servidor" className={`${claseBoton} hover:text-red-500`}>
-                              <Trash2 size={18} />
-                            </button>
-                          </>
-                        ) : (
-                          <span className="text-xs text-light italic bg-body px-2 py-1 rounded">Solo lectura</span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+              ))
+            )}
+          </tbody>
+        </table>
       </div>
+
+      {servidorServicios && (
+        <ModalServicios
+          servidorId={servidorServicios.id}
+          nombreServidor={servidorServicios.nombre}
+          editable={esAdmin}
+          ahora={ahora}
+          onClose={() => setServidorServicios(null)}
+          onGuardado={vigilados.recargar}
+        />
+      )}
 
       {servidorEditando && (
         <ModalUmbrales

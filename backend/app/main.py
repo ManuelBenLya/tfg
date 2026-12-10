@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import usuarios, servidores, metricas, alertas
+from app.api import usuarios, servidores, metricas, alertas, servicios
 from app.core.config import settings
 from app.services.mantenimiento import bucle_mantenimiento
 
@@ -24,7 +24,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="API de Monitorización de Infraestructura (SMI)",
     description="Backend centralizado para la gestión de servidores y métricas de hardware.",
-    version="1.1.0",
+    version="1.2.0",
     lifespan=lifespan,
 )
 
@@ -47,6 +47,7 @@ app.include_router(
 )
 app.include_router(metricas.router, prefix="/api/metricas", tags=["Métricas"])
 app.include_router(alertas.router, prefix="/api/alertas", tags=["Alertas"])
+app.include_router(servicios.router, prefix="/api/servicios", tags=["Servicios"])
 
 
 @app.get("/health", tags=["Sistema"])

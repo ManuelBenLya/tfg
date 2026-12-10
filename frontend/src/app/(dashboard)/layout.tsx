@@ -1,19 +1,34 @@
+"use client";
+
+import { useEffect } from "react";
+
 import AuthGuard from "@/components/AuthGuard";
 import Sidebar from "@/components/ui/Sidebar";
+import { useCarga } from "@/hooks/useCarga";
+import { EVENTO_ALERTAS, getAlertasPendientes } from "@/services/alertaService";
 
-export default function DashboardLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+function Marco({ children }: { children: React.ReactNode }) {
+  // El contador de la barra lateral se refresca solo, en todas las páginas
+  const alertas = useCarga(getAlertasPendientes, 'alertas-barra', 30000);
+  const { recargar } = alertas;
+  useEffect(() => {
+    window.addEventListener(EVENTO_ALERTAS, recargar);
+    return () => window.removeEventListener(EVENTO_ALERTAS, recargar);
+  }, [recargar]);
+  return (
+    <div className="flex min-h-screen flex-col bg-body md:h-screen md:flex-row md:overflow-hidden">
+      <Sidebar alertasPendientes={alertas.datos?.length ?? 0} />
+      <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-7 md:overflow-y-auto">
+        {children}
+      </main>
+    </div>
+  );
+}
+
+export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
     <AuthGuard>
-      <div className="flex h-screen bg-body overflow-hidden">
-        <Sidebar />
-        <main className="flex-1 overflow-y-auto p-8">
-          {children}
-        </main>
-      </div>
+      <Marco>{children}</Marco>
     </AuthGuard>
   );
 }

@@ -1,28 +1,40 @@
 "use client";
 
 import { useState } from 'react';
-import { AlertTriangle, Bell, CheckCircle, Clock, Server, XCircle } from 'lucide-react';
+import { Check, Loader2 } from 'lucide-react';
 
+import { CabeceraPagina } from '@/components/ui/Panel';
 import { useCarga } from '@/hooks/useCarga';
-import { getAlertas, marcarAlertaLeida } from '@/services/alertaService';
+import { avisarCambioAlertas, getAlertas, marcarAlertaLeida, type Alerta } from '@/services/alertaService';
 import { extraerMensajeError } from '@/services/api';
 import { formatoFechaHora } from '@/services/formato';
 
-type Filtro = 'all' | 'active' | 'resolved';
+type Filtro = 'pendientes' | 'resueltas' | 'todas';
 
 const FILTROS: { valor: Filtro; texto: string }[] = [
-  { valor: 'all', texto: 'Todas' },
-  { valor: 'active', texto: 'Activas' },
-  { valor: 'resolved', texto: 'Resueltas' },
+  { valor: 'pendientes', texto: 'Pendientes' },
+  { valor: 'resueltas', texto: 'Resueltas' },
+  { valor: 'todas', texto: 'Todas' },
 ];
 
+// Las alertas de servicios vigilados empiezan así (backend: crud/servicio.py, PREFIJO_ALERTA)
+const esDeServicio = (alerta: Alerta) => alerta.mensaje.startsWith('Servicio vigilado ');
+
+function Kpi({ etiqueta, valor, tono }: { etiqueta: string; valor: number; tono: string }) {
+  return (
+    <div className="panel flex flex-col gap-2.5 p-4">
+      <span className="etiqueta">{etiqueta}</span>
+      <span className={`font-mono text-[30px] font-medium leading-none ${valor > 0 ? tono : 'text-title'}`}>{valor}</span>
+    </div>
+  );
+}
+
 export default function AlertsPage() {
-  const [filtro, setFiltro] = useState<Filtro>('all');
+  const [filtro, setFiltro] = useState<Filtro>('pendientes');
   const [resolviendo, setResolviendo] = useState<number | null>(null);
   const [errorAccion, setErrorAccion] = useState('');
 
-  // Se piden también las resueltas: antes solo se pedían las pendientes y una alerta
-  // marcada como resuelta desaparecía de la lista a los pocos segundos
+  // Se piden también las resueltas para poder consultarlas sin cambiar de página
   const alertas = useCarga(() => getAlertas('todas', 200), 'alertas', 10000);
   const lista = alertas.datos ?? [];
 
@@ -32,6 +44,7 @@ export default function AlertsPage() {
     try {
       await marcarAlertaLeida(id);
       alertas.recargar();
+      avisarCambioAlertas();
     } catch (error) {
       setErrorAccion(extraerMensajeError(error, 'No se pudo marcar la alerta como resuelta.'));
     } finally {
@@ -39,114 +52,97 @@ export default function AlertsPage() {
     }
   };
 
-  const filtradas = lista.filter((alerta) => {
-    if (filtro === 'active') return !alerta.leida;
-    if (filtro === 'resolved') return alerta.leida;
-    return true;
-  });
-
-  const activas = lista.filter((a) => !a.leida).length;
-  const resueltas = lista.length - activas;
+  const pendientes = lista.filter((a) => !a.leida);
+  const filtradas = filtro === 'todas' ? lista : filtro === 'pendientes' ? pendientes : lista.filter((a) => a.leida);
+  const cuenta: Record<Filtro, number> = { pendientes: pendientes.length, resueltas: lista.length - pendientes.length, todas: lista.length };
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold text-title">Centro de Alertas</h1>
-          <p className="text-text mt-1">Incidencias detectadas al superar los umbrales configurados en cada servidor.</p>
-        </div>
-
-        <div className="flex items-center gap-2 bg-surface border border-border p-1 rounded-lg">
+    <div className="mx-auto flex max-w-[1500px] flex-col gap-5">
+      <CabeceraPagina
+        ruta="Infraestructura / Alertas"
+        titulo="Alertas"
+        descripcion="Umbrales superados y servicios vigilados que fallan, se detienen o desaparecen."
+      >
+        <div className="flex rounded border border-border bg-surface p-0.5" role="group" aria-label="Filtrar alertas">
           {FILTROS.map(({ valor, texto }) => (
             <button
               key={valor}
               onClick={() => setFiltro(valor)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${filtro === valor ? 'bg-main text-white' : 'text-text hover:text-title'}`}
+              aria-pressed={filtro === valor}
+              className={`rounded-sm px-3 py-1.5 text-xs transition-colors ${filtro === valor ? 'bg-raised font-medium text-title' : 'text-light hover:text-title'}`}
             >
-              {texto}
+              {texto} <span className="font-mono opacity-70">{cuenta[valor]}</span>
             </button>
           ))}
         </div>
-      </header>
+      </CabeceraPagina>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
-          <div className="flex items-center justify-between">
-            <h3 className="text-light font-medium text-sm">Alertas Activas</h3>
-            <span className="p-2 bg-red-500/10 text-red-500 rounded-lg"><XCircle size={18} /></span>
-          </div>
-          <p className="text-3xl font-bold text-red-500 mt-2">{activas}</p>
-        </div>
-
-        <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
-          <div className="flex items-center justify-between">
-            <h3 className="text-light font-medium text-sm">Motor de Detección</h3>
-            <span className="p-2 bg-blue-500/10 text-main rounded-lg"><Bell size={18} /></span>
-          </div>
-          <p className="text-xl font-bold text-title mt-2">Umbrales por servidor</p>
-        </div>
-
-        <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
-          <div className="flex items-center justify-between">
-            <h3 className="text-light font-medium text-sm">Resueltas</h3>
-            <span className="p-2 bg-emerald-500/10 text-emerald-500 rounded-lg"><CheckCircle size={18} /></span>
-          </div>
-          <p className="text-3xl font-bold text-emerald-500 mt-2">{resueltas}</p>
-        </div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Kpi etiqueta="Pendientes" valor={pendientes.length} tono="text-warn" />
+        <Kpi etiqueta="Pendientes de servicios" valor={pendientes.filter(esDeServicio).length} tono="text-danger" />
+        <Kpi etiqueta="Pendientes de umbrales" valor={pendientes.filter((a) => !esDeServicio(a)).length} tono="text-warn" />
       </div>
 
       {(errorAccion || alertas.error) ? (
-        <div className="bg-red-500/10 border border-red-500/20 text-red-500 text-sm p-3 rounded-lg">
-          {errorAccion || extraerMensajeError(alertas.error, 'No se pudieron cargar las alertas.')}
-        </div>
+        <div className="aviso-error">{errorAccion || extraerMensajeError(alertas.error, 'No se pudieron cargar las alertas.')}</div>
       ) : null}
 
-      <div className="bg-surface rounded-xl border border-border shadow-sm overflow-hidden divide-y divide-border">
-        {alertas.cargando ? (
-          <div className="p-12 text-center text-light">Cargando alertas del sistema...</div>
-        ) : filtradas.length === 0 ? (
-          <div className="p-12 text-center text-light">
-            No hay alertas que coincidan con este filtro. ¡El sistema está estable!
-          </div>
-        ) : (
-          filtradas.map((alerta) => (
-            <div key={alerta.id} className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-body/30 transition-colors">
-              <div className="flex items-start gap-4">
-                <div className="mt-1">
-                  {!alerta.leida ? (
-                    <span className="p-2.5 bg-red-500/10 text-red-500 rounded-xl inline-block border border-red-500/20"><AlertTriangle size={20} /></span>
-                  ) : (
-                    <span className="p-2.5 bg-emerald-500/10 text-emerald-500 rounded-xl inline-block border border-emerald-500/20"><CheckCircle size={20} /></span>
-                  )}
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-mono bg-body border border-border px-2 py-0.5 rounded text-light">ALT-{alerta.id}</span>
-                    <span className="text-xs font-medium text-main flex items-center gap-1"><Server size={12} /> {alerta.servidor_nombre}</span>
-                    <span className="text-xs text-light flex items-center gap-1"><Clock size={12} /> {formatoFechaHora(alerta.tiempo)}</span>
-                  </div>
-                  <p className="text-title font-medium mt-1.5">{alerta.mensaje}</p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3 self-end md:self-center">
-                {!alerta.leida ? (
-                  <button
-                    onClick={() => handleResolver(alerta.id)}
-                    disabled={resolviendo === alerta.id}
-                    className="bg-body hover:bg-border text-title border border-border px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors shadow-sm cursor-pointer disabled:opacity-50"
-                  >
-                    {resolviendo === alerta.id ? 'Guardando...' : 'Marcar como Resuelta'}
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 text-emerald-500 bg-emerald-500/10 px-3 py-1.5 rounded-lg text-xs font-medium">
-                    <CheckCircle size={14} /> Resuelta
-                  </span>
-                )}
-              </div>
-            </div>
-          ))
-        )}
+      <div className="panel overflow-x-auto">
+        <table className="tabla">
+          <thead>
+            <tr>
+              <th scope="col" className="!pl-4">Estado</th>
+              <th scope="col">Fecha</th>
+              <th scope="col">Servidor</th>
+              <th scope="col">Tipo</th>
+              <th scope="col">Detalle</th>
+              <th scope="col" className="!pr-4 text-right"><span className="sr-only">Acción</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {alertas.cargando ? (
+              <tr><td colSpan={6} className="py-12 text-center text-light"><Loader2 className="mx-auto animate-spin text-main" /></td></tr>
+            ) : filtradas.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="py-12 text-center text-light">
+                  {filtro === 'pendientes' ? 'No hay alertas pendientes. Todo en orden.' : 'No hay alertas en esta vista.'}
+                </td>
+              </tr>
+            ) : (
+              filtradas.map((alerta) => (
+                <tr key={alerta.id} className={alerta.leida ? 'opacity-70' : undefined}>
+                  <td className="!pl-4">
+                    {alerta.leida ? (
+                      <span className="font-mono text-[11px] uppercase tracking-[0.04em] text-ok">✓ Resuelta</span>
+                    ) : (
+                      <span className="font-mono text-[11px] font-bold uppercase tracking-[0.04em] text-warn">● Pendiente</span>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap font-mono text-xs text-light">{formatoFechaHora(alerta.tiempo)}</td>
+                  <td className="whitespace-nowrap">{alerta.servidor_nombre}</td>
+                  <td>
+                    <span className="rounded-sm border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] text-light">
+                      {esDeServicio(alerta) ? 'Servicio' : 'Umbral'}
+                    </span>
+                  </td>
+                  <td className={`min-w-[260px] ${alerta.leida ? 'text-light' : 'text-title'}`}>{alerta.mensaje}</td>
+                  <td className="!pr-4 text-right">
+                    {!alerta.leida && (
+                      <button
+                        onClick={() => handleResolver(alerta.id)}
+                        disabled={resolviendo === alerta.id}
+                        className="btn-secundario whitespace-nowrap px-2.5 py-1 text-xs"
+                      >
+                        {resolviendo === alerta.id ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+                        Resolver
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
       </div>
     </div>
   );

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { LayoutDashboard, Server, Bell, Settings, LogOut, Users, Activity } from 'lucide-react';
+import { Activity, Bell, LayoutDashboard, LogOut, Server, SlidersHorizontal, Users } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 import ThemeToggle from './ThemeToggle';
@@ -17,15 +17,15 @@ interface Enlace {
 }
 
 const ENLACES: Enlace[] = [
-  { href: '/dashboard', texto: 'Panel Principal', icono: LayoutDashboard },
+  { href: '/dashboard', texto: 'Panel principal', icono: LayoutDashboard },
   { href: '/servers', texto: 'Servidores', icono: Server },
   { href: '/alerts', texto: 'Alertas', icono: Bell },
-  // La sección "Mi Equipo" solo es visible para administradores
-  { href: '/equipo', texto: 'Mi Equipo', icono: Users, soloAdmin: true },
-  { href: '/settings', texto: 'Ajustes', icono: Settings },
+  // "Mi equipo" solo es visible para administradores
+  { href: '/equipo', texto: 'Mi equipo', icono: Users, soloAdmin: true },
+  { href: '/settings', texto: 'Ajustes', icono: SlidersHorizontal },
 ];
 
-export default function Sidebar() {
+export default function Sidebar({ alertasPendientes = 0 }: { alertasPendientes?: number }) {
   const router = useRouter();
   const ruta = usePathname();
   const usuario = useUsuarioActual();
@@ -36,42 +36,45 @@ export default function Sidebar() {
   };
 
   return (
-    <aside className="w-64 bg-surface h-screen flex flex-col shrink-0 border-r border-border transition-colors duration-300">
-      <div className="h-16 flex items-center justify-center gap-2 border-b border-border">
-        <Activity size={20} className="text-main" />
-        <h1 className="text-xl font-bold tracking-wider text-main">{NOMBRE_PRODUCTO}</h1>
+    <aside className="flex w-full shrink-0 flex-col gap-6 border-b border-border bg-sidebar px-3.5 py-5 md:h-screen md:w-60 md:gap-7 md:border-b-0 md:border-r">
+      <div className="flex items-center gap-2.5 px-2">
+        <Activity size={20} className="text-main" aria-hidden="true" />
+        <span className="font-mono text-lg font-bold tracking-[0.06em] text-title">{NOMBRE_PRODUCTO}</span>
+        <span className="rounded-sm border border-border px-1.5 py-0.5 font-mono text-[10px] text-light">v1.2</span>
       </div>
 
-      <nav className="flex-1 py-6 px-4 space-y-2">
+      <nav className="flex flex-row flex-wrap gap-0.5 md:flex-col" aria-label="Secciones">
         {ENLACES.filter((e) => !e.soloAdmin || usuario?.rol === 'admin').map(({ href, texto, icono: Icono }) => {
           const activo = ruta === href;
           return (
             <Link
               key={href}
               href={href}
-              className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-colors group ${
-                activo ? 'bg-body text-title font-semibold' : 'text-text hover:bg-body hover:text-title'
+              aria-current={activo ? 'page' : undefined}
+              className={`group flex items-center gap-2.5 rounded px-2.5 py-2 text-sm transition-colors ${
+                activo ? 'bg-raised font-medium text-title' : 'text-light hover:bg-raised/60 hover:text-title'
               }`}
             >
-              <Icono size={20} className={activo ? 'text-main' : 'text-light group-hover:text-main'} />
-              <span className="font-medium">{texto}</span>
+              <Icono size={16} className={activo ? 'text-main' : 'text-light group-hover:text-title'} aria-hidden="true" />
+              {texto}
+              {href === '/alerts' && alertasPendientes > 0 && (
+                <span className="ml-auto rounded-sm bg-warn px-1.5 font-mono text-[11px] font-bold text-body" aria-label={`${alertasPendientes} pendientes`}>
+                  {alertasPendientes}
+                </span>
+              )}
             </Link>
           );
         })}
       </nav>
 
-      <div className="px-4 pb-2 text-xs text-light truncate" title={usuario?.email}>
-        {usuario?.email}
-      </div>
-      <div className="p-4 border-t border-border flex items-center justify-between">
-        <ThemeToggle />
-        <button
-          onClick={handleLogout}
-          className="flex items-center gap-2 px-3 py-2 text-red-500 hover:bg-body rounded-lg transition-colors"
-        >
-          <LogOut size={20} />
-          <span className="font-medium text-sm">Salir</span>
-        </button>
+      <div className="mt-auto flex flex-col gap-3 px-2">
+        <span className="truncate font-mono text-xs text-light" title={usuario?.email}>{usuario?.email}</span>
+        <div className="flex items-center justify-between gap-2">
+          <button onClick={handleLogout} className="btn-secundario px-3 py-1.5 text-[13px]">
+            <LogOut size={14} aria-hidden="true" /> Cerrar sesión
+          </button>
+          <ThemeToggle />
+        </div>
       </div>
     </aside>
   );

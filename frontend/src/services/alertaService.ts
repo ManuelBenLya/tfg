@@ -18,3 +18,8 @@ export const getAlertasPendientes = async (): Promise<Alerta[]> => {
 export const marcarAlertaLeida = async (alertaId: number): Promise<void> => {
   await api.patch(`/alertas/${alertaId}/marcar-leida`);
 };
+
+// La barra lateral muestra el número de alertas pendientes: cuando una página las cambia,
+// se lo comunica con este evento para que se actualice sin esperar al siguiente refresco.
+export const EVENTO_ALERTAS = 'smi:alertas-cambiadas';
+export const avisarCambioAlertas = () => window.dispatchEvent(new Event(EVENTO_ALERTAS));

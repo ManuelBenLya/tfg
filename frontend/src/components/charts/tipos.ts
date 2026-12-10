@@ -6,10 +6,22 @@ export interface PuntoGrafica {
   network: number | null;
 }
 
-// Estilo común de los tooltips, con las variables CSS del tema (claro/oscuro)
-export const estiloTooltip = {
-  backgroundColor: 'var(--surface-color)',
-  borderColor: 'var(--border-color)',
-  color: 'var(--text-color)',
-  borderRadius: '8px',
+// Colores del tema (variables CSS de globals.css): cambian solos al pasar de oscuro a claro
+export const COLOR = {
+  main: 'rgb(var(--c-main))',
+  borde: 'rgb(var(--c-border))',
+  tenue: 'rgb(var(--c-light))',
 };
+
+export const estiloTooltip = {
+  backgroundColor: 'rgb(var(--c-surface))',
+  border: '1px solid rgb(var(--c-border))',
+  borderRadius: 4,
+  color: 'rgb(var(--c-text))',
+  fontFamily: 'var(--font-mono)',
+  fontSize: 12,
+};
+
+export const estiloEtiquetaTooltip = { color: 'rgb(var(--c-light))', marginBottom: 2 };
+
+export const ejeTick = { fill: 'rgb(var(--c-light))', fontSize: 11, fontFamily: 'var(--font-mono)' };

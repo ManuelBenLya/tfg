@@ -20,7 +20,7 @@ function FormularioRestablecer() {
 
   if (!token) {
     return (
-      <div className="bg-red-500/10 border border-red-500/20 text-red-500 text-sm p-3 rounded-lg text-center">
+      <div className="aviso-error" role="alert">
         El enlace no es válido. <Link href="/recuperar" className="underline">Solicita uno nuevo</Link>.
       </div>
     );
@@ -45,20 +45,20 @@ function FormularioRestablecer() {
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
-      {error && <div className="bg-red-500/10 border border-red-500/20 text-red-500 text-xs font-medium p-3 rounded-lg text-center">{error}</div>}
+    <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      {error && <div className="aviso-error" role="alert">{error}</div>}
       <div>
-        <label className="block text-xs font-medium text-light uppercase mb-1.5">Nueva contraseña</label>
+        <label htmlFor="nueva" className="etiqueta mb-1.5 block">Nueva contraseña</label>
         <div className="relative">
-          <Lock size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-light" />
-          <input type="password" required minLength={8} autoComplete="new-password" placeholder="Mínimo 8 caracteres" value={nueva} onChange={(e) => setNueva(e.target.value)} className={claseInputAuth} />
+          <Lock size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-light" aria-hidden="true" />
+          <input id="nueva" type="password" required minLength={8} autoComplete="new-password" placeholder="Mínimo 8 caracteres" value={nueva} onChange={(e) => setNueva(e.target.value)} className={claseInputAuth} />
         </div>
       </div>
       <div>
-        <label className="block text-xs font-medium text-light uppercase mb-1.5">Repite la contraseña</label>
+        <label htmlFor="repetida" className="etiqueta mb-1.5 block">Repite la contraseña</label>
         <div className="relative">
-          <Lock size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-light" />
-          <input type="password" required minLength={8} autoComplete="new-password" value={repetida} onChange={(e) => setRepetida(e.target.value)} className={claseInputAuth} />
+          <Lock size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-light" aria-hidden="true" />
+          <input id="repetida" type="password" required minLength={8} autoComplete="new-password" value={repetida} onChange={(e) => setRepetida(e.target.value)} className={claseInputAuth} />
         </div>
       </div>
       <button type="submit" disabled={guardando} className={claseBotonAuth}>

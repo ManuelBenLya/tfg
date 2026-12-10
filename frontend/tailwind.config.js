@@ -1,4 +1,9 @@
 /** @type {import('tailwindcss').Config} */
+
+// Los colores salen de variables CSS (src/app/globals.css) con los canales RGB por separado,
+// para que funcionen los modificadores de opacidad (p. ej. bg-danger/10) en los dos temas.
+const color = (nombre) => `rgb(var(--c-${nombre}) / <alpha-value>)`;
+
 module.exports = {
   darkMode: 'class',
   content: [
@@ -9,14 +14,24 @@ module.exports = {
   theme: {
     extend: {
       colors: {
-        main: "var(--main-color)",
-        title: "var(--title-color)",
-        text: "var(--text-color)",
-        light: "var(--light-text-color)",
-        body: "var(--body-color)",
-        surface: "var(--surface-color)",
-        border: "var(--border-color)",
-      }
+        main: color('main'),
+        'on-main': color('on-main'),
+        title: color('title'),
+        text: color('text'),
+        light: color('light'),
+        body: color('body'),
+        sidebar: color('sidebar'),
+        surface: color('surface'),
+        raised: color('raised'),
+        border: color('border'),
+        ok: color('ok'),
+        warn: color('warn'),
+        danger: color('danger'),
+      },
+      fontFamily: {
+        sans: ['var(--font-sans)', 'Inter', 'system-ui', 'sans-serif'],
+        mono: ['var(--font-mono)', 'JetBrains Mono', 'ui-monospace', 'monospace'],
+      },
     },
   },
   plugins: [],

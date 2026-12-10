@@ -31,11 +31,11 @@ export default function SeccionNotificaciones({ usuario }: { usuario: Usuario })
   };
 
   return (
-    <Seccion icono={Bell} titulo="Integraciones y Alertas" subtitulo="Dónde quieres recibir los avisos cuando un servidor supere sus umbrales.">
-      <form onSubmit={handleSubmit} className="space-y-6">
-        <div className="p-4 bg-body border border-border rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <Seccion icono={Bell} titulo="Notificaciones" subtitulo="Dónde recibir los avisos cuando un servidor supera sus umbrales o falla un servicio vigilado.">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <div className="flex flex-col justify-between gap-4 rounded border border-border bg-body p-3.5 sm:flex-row sm:items-center">
           <div className="flex items-start gap-3">
-            <Mail className="text-light mt-0.5" size={20} />
+            <Mail className="mt-0.5 text-light" size={18} aria-hidden="true" />
             <div>
               <p className="text-title font-medium text-sm">Notificaciones por correo</p>
               <p className="text-xs text-light mt-0.5">Recibe un correo cuando se genere una alerta en tus servidores.</p>
@@ -43,7 +43,8 @@ export default function SeccionNotificaciones({ usuario }: { usuario: Usuario })
           </div>
           <label className="relative inline-flex items-center cursor-pointer">
             <input type="checkbox" className="sr-only peer" checked={email} onChange={(e) => setEmail(e.target.checked)} />
-            <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-main"></div>
+            <span className="sr-only">Notificaciones por correo</span>
+            <div aria-hidden="true" className="relative h-5 w-9 rounded-full border border-border bg-raised transition-colors after:absolute after:left-[2px] after:top-[2px] after:h-3.5 after:w-3.5 after:rounded-full after:bg-light after:transition-all after:content-[''] peer-checked:border-main peer-checked:bg-main peer-checked:after:translate-x-4 peer-checked:after:bg-on-main peer-focus-visible:ring-2 peer-focus-visible:ring-main/50"></div>
           </label>
         </div>
 

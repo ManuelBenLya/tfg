@@ -1,36 +1,48 @@
-import { Server } from 'lucide-react';
-
-import EstadoServidor from '@/components/ui/EstadoServidor';
+import Panel, { SinDatos } from '@/components/ui/Panel';
+import { EstadoServidor } from '@/components/ui/Estado';
 import type { Servidor } from '@/services/tipos';
 
-export default function ListaNodos({ servidores }: { servidores: Servidor[] }) {
+/** Servidores con su estado; al pulsar uno se muestra solo ese en el panel. */
+export default function ListaNodos({
+  servidores,
+  vista,
+  onElegir,
+}: {
+  servidores: Servidor[];
+  vista: string;
+  onElegir: (id: string) => void;
+}) {
+  const online = servidores.filter((s) => s.estado === 'Online').length;
+
   return (
-    <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-      <h3 className="text-title font-semibold text-lg mb-4">Nodos Conectados</h3>
+    <Panel titulo="Nodos" extra={<span className="font-mono text-xs text-light">{online}/{servidores.length} online</span>}>
       {servidores.length === 0 ? (
-        <p className="text-light text-sm">
-          No hay servidores registrados. Añade uno desde la sección Servidores e instala el agente en él.
-        </p>
+        <SinDatos alto="h-40">Aún no hay servidores. Añade uno en Servidores e instala el agente en él.</SinDatos>
       ) : (
-        <ul className="divide-y divide-border">
-          {servidores.map((srv) => (
-            <li key={srv.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-body rounded-lg">
-                  <Server size={18} className="text-main" />
-                </div>
-                <p className="font-medium text-title">{srv.nombre}</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-mono bg-body text-text px-2 py-1 rounded border border-border">
-                  IP: {srv.ip_direccion}
-                </span>
-                <EstadoServidor estado={srv.estado} />
-              </div>
-            </li>
-          ))}
+        <ul className="-mx-2 flex max-h-72 flex-col overflow-y-auto">
+          {servidores.map((srv) => {
+            const elegido = vista === srv.id;
+            return (
+              <li key={srv.id}>
+                <button
+                  onClick={() => onElegir(elegido ? 'all' : srv.id)}
+                  aria-pressed={elegido}
+                  title={elegido ? 'Ver toda la infraestructura' : `Ver solo ${srv.nombre}`}
+                  className={`flex w-full items-center justify-between gap-3 rounded px-2 py-2.5 text-left transition-colors ${
+                    elegido ? 'bg-raised' : 'hover:bg-raised/50'
+                  }`}
+                >
+                  <span className="flex min-w-0 flex-col">
+                    <span className={`truncate text-sm ${elegido ? 'font-medium text-title' : 'text-text'}`}>{srv.nombre}</span>
+                    <span className="truncate font-mono text-[11px] text-light">{srv.ip_direccion}</span>
+                  </span>
+                  <EstadoServidor estado={srv.estado} />
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
-    </div>
+    </Panel>
   );
 }

@@ -10,15 +10,17 @@ export default function ThemeToggle() {
   // El tema solo se conoce en el navegador: hasta entonces no se pinta el botón
   const esCliente = useEsCliente();
 
-  if (!esCliente) return null;
+  if (!esCliente) return <span className="h-9 w-9" />;
 
+  const oscuro = resolvedTheme === "dark";
   return (
     <button
-      onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
-      className="p-2 rounded-lg bg-gray-200 dark:bg-gray-800 text-gray-800 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-700 transition-colors"
-      aria-label="Cambiar tema"
+      onClick={() => setTheme(oscuro ? "light" : "dark")}
+      className="btn-icono border border-border"
+      aria-label={oscuro ? "Cambiar a tema claro" : "Cambiar a tema oscuro"}
+      title={oscuro ? "Tema claro" : "Tema oscuro"}
     >
-      {resolvedTheme === "dark" ? <Sun size={20} /> : <Moon size={20} />}
+      {oscuro ? <Sun size={16} /> : <Moon size={16} />}
     </button>
   );
 }

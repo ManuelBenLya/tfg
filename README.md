@@ -55,7 +55,8 @@ El ecosistema conecta tres capas complementarias:
 - **Supervisión de Almacenamiento Granular:** Medición del tamaño de directorios críticos del sistema operativo, motores de bases de datos y carpetas de registros (*logs*).
 - **Arquitectura SaaS Multi-Tenant Estricta:** Aislamiento lógico de empresas mediante identificadores únicos (`UUID`), garantizando la privacidad de los datos entre diferentes organizaciones.
 - **Control de Acceso Basado en Roles (RBAC):** Perfiles diferenciados de Administrador (ve y gestiona todos los servidores, empleados y el SMTP de la empresa) y Técnico (supervisa solo los servidores que se le asignan).
-- **Sistema de Alertas Inteligente:** Detección automática al rebasar umbrales configurables por servidor, con soporte de notificaciones multicanal:
+- **Servicios Vigilados:** El agente envía cada minuto la lista de servicios del sistema (unidades de systemd en Linux, servicios de Windows) con su estado: activo, detenido, fallido, iniciándose, deteniéndose, recargando o pausado. Desde el panel se consultan y se eligen los importantes (nginx, postgresql...); si alguno falla, se detiene o desaparece del sistema, se genera una alerta. Un servicio que se reinicia en bucle no genera una alerta por cada caída (ventana de 15 minutos).
+- **Sistema de Alertas Inteligente:** Detección automática al rebasar umbrales configurables por servidor o al fallar un servicio vigilado, con soporte de notificaciones multicanal:
   - Correo electrónico corporativo (configuración SMTP propia por empresa).
   - Webhooks de Discord.
   - Webhooks de Slack.
@@ -280,12 +281,14 @@ La plataforma funciona bajo un modelo multi-inquilino. Para inicializar una nuev
 4. Guarda los cambios. El agente comenzará a enviar métricas cada 5 segundos y el servidor pasará a `Online` (pasa a `Offline` si deja de recibir métricas durante 30 segundos).
 
 ### 7.4 Cuadro de Mando y Telemetría
-- En la pestaña **Dashboard**, visualiza métricas consolidadas en tiempo real: evolución de CPU, uso de memoria RAM (%), gráficas de latencia y desglose de particiones de disco, de toda la infraestructura o de un servidor concreto, para los últimos 15 minutos, 1 hora, 24 horas o 7 días.
+- En el **Panel principal**, visualiza métricas consolidadas en tiempo real: evolución de CPU, uso de memoria RAM (%), gráficas de latencia, desglose de particiones de disco y el estado de los servicios vigilados (primero los que fallan), de toda la infraestructura o de un servidor concreto, para los últimos 15 minutos, 1 hora, 24 horas o 7 días.
+- La interfaz usa un estilo de consola oscuro por defecto, con un tema claro equivalente que se cambia desde la barra lateral.
 - En **Servidores**, el botón del documento genera un informe PDF con las medias de las últimas 24 horas y un diagnóstico basado en los umbrales del servidor.
-- En **Alertas** se listan las incidencias pendientes y resueltas, con el servidor que las generó.
+- En **Servidores**, el botón de la lista abre los servicios que ha informado el agente de ese servidor, con buscador y filtros por estado. Los administradores marcan ahí los que se vigilan (hasta 100 por servidor); los técnicos pueden consultarlos.
+- En **Alertas** se listan las incidencias pendientes y resueltas, con el servidor que las generó y su tipo (umbral o servicio).
 
 ### 7.5 Configuración de Alertas y Notificaciones
-1. En **Servidores**, pulsa en **Configurar Umbrales** para definir los límites deseados (porcentaje máximo de CPU, RAM y disco, y milisegundos de latencia).
+1. En **Servidores**, pulsa en **Umbrales de alerta** para definir los límites deseados (porcentaje máximo de CPU, RAM y disco, y milisegundos de latencia), y en **Servicios** para elegir los servicios vigilados.
 2. En la sección **Ajustes**, configura las vías de notificación:
    - Servidor SMTP de tu empresa para alertas por correo electrónico (solo administradores; con botón para enviar un correo de prueba). La contraseña se guarda cifrada.
    - URLs de Webhooks de Discord o Slack para recibir avisos instantáneos en tus canales de equipo.
@@ -328,7 +331,7 @@ La configuración se define en un archivo `.env` en la raíz del repositorio (lo
 El proyecto incluye pruebas automatizadas con **Pytest** que atacan la API real (FastAPI `TestClient` sobre SQLite en memoria, sin necesidad de PostgreSQL) y pruebas de rendimiento con **Locust**:
 
 - `test/integridad/`: aislamiento multi-tenant (una empresa no puede leer ni modificar recursos de otra).
-- `test/logica/`: motor de alertas (valores límite, RAM en %, varias métricas a la vez, debouncing por categoría), series agregadas, retención de datos, estado Online/Offline y regeneración de tokens.
+- `test/logica/`: motor de alertas (valores límite, RAM en %, varias métricas a la vez, debouncing por categoría), servicios vigilados (alertas al fallar, detenerse o desaparecer, reinicios en bucle, permisos y aislamiento), series agregadas, retención de datos, estado Online/Offline y regeneración de tokens.
 - `test/seguridad/`: hash de contraseñas y tokens, roles (RBAC), validación de entradas, datos que no deben exponerse, configuración obligatoria de secretos, límite de intentos de login, cambio y recuperación de contraseña y cifrado del SMTP.
 
 En cada `push` y *pull request*, GitHub Actions (`.github/workflows/ci.yml`) ejecuta las pruebas del backend con Python 3.12 y comprueba el frontend con ESLint, TypeScript y la compilación de producción.

@@ -1,20 +1,26 @@
 "use client";
 
-import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 
-import { estiloTooltip, type PuntoGrafica } from './tipos';
+import { COLOR, ejeTick, estiloEtiquetaTooltip, estiloTooltip, type PuntoGrafica } from './tipos';
 
 /** Uso de RAM en % de la memoria total (el umbral de alerta también es un %). */
 export default function RamChart({ data }: { data: PuntoGrafica[] }) {
   return (
-    <div className="h-64 w-full">
+    <div className="h-52 w-full">
       <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={data} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="var(--border-color)" opacity={0.5} vertical={false} />
-          <XAxis dataKey="time" stroke="var(--light-text-color)" fontSize={12} tickLine={false} axisLine={false} minTickGap={24} />
-          <YAxis domain={[0, 100]} stroke="var(--light-text-color)" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(value) => `${value}%`} />
-          <Tooltip contentStyle={estiloTooltip} itemStyle={{ color: '#10b981' }} formatter={(valor) => [`${valor} %`, 'RAM en uso']} />
-          <Area type="monotone" dataKey="ram" stroke="#10b981" fill="#10b981" fillOpacity={0.2} strokeWidth={2} />
+        <AreaChart data={data} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+          <CartesianGrid vertical={false} stroke={COLOR.borde} />
+          <XAxis dataKey="time" tick={ejeTick} tickLine={false} axisLine={false} minTickGap={28} />
+          <YAxis domain={[0, 100]} ticks={[0, 50, 100]} tick={ejeTick} tickLine={false} axisLine={false} tickFormatter={(valor) => `${valor}%`} />
+          <Tooltip
+            contentStyle={estiloTooltip}
+            labelStyle={estiloEtiquetaTooltip}
+            itemStyle={{ color: COLOR.main }}
+            cursor={{ stroke: COLOR.tenue, strokeDasharray: '3 3' }}
+            formatter={(valor) => [`${valor} %`, 'RAM']}
+          />
+          <Area type="monotone" dataKey="ram" stroke={COLOR.main} strokeWidth={2} fill={COLOR.main} fillOpacity={0.1} isAnimationActive={false} />
         </AreaChart>
       </ResponsiveContainer>
     </div>

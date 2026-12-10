@@ -42,6 +42,10 @@ MAX_PENDIENTES = 720
 # Lecturas pendientes que se reenvían en cada ciclo, para no retrasar las nuevas
 REENVIOS_POR_CICLO = 30
 INTERVALO_CARPETAS_SEGUNDOS = 300
+# La lista de servicios del sistema cambia poco: se envía una vez por minuto
+INTERVALO_SERVICIOS_SEGUNDOS = 60
+# Si no se pueden leer (sin systemd) o el backend no los admite, se reintenta cada hora
+PAUSA_SERVICIOS_NO_DISPONIBLES = 3600
 
 # Se conserva el nombre original de QSettings para no perder la configuración ya guardada
 ORGANIZACION_QSETTINGS = "MiTFG"
@@ -190,6 +194,120 @@ def recolectar_metricas(carpetas: CacheCarpetas) -> dict:
     }
 
 
+# --------------------------------------------------------------------------------------
+# Servicios del sistema (unidades de systemd o servicios de Windows)
+# --------------------------------------------------------------------------------------
+
+class ServiciosNoDisponibles(Exception):
+    """El sistema no permite leer sus servicios (sin systemd, macOS, algunos contenedores...)."""
+
+
+# systemd y Windows nombran los estados de forma distinta: el backend recibe siempre estos
+ESTADOS_SYSTEMD = {
+    "active": "activo", "inactive": "detenido", "failed": "fallido", "activating": "iniciando",
+    "deactivating": "deteniendo", "reloading": "recargando", "refreshing": "recargando", "maintenance": "recargando",
+}
+ARRANQUE_SYSTEMD = {
+    "enabled": "automatico", "enabled-runtime": "automatico",
+    "disabled": "manual", "static": "manual", "indirect": "manual", "generated": "manual",
+    "transient": "manual", "alias": "manual", "linked": "manual", "linked-runtime": "manual",
+    "masked": "deshabilitado", "masked-runtime": "deshabilitado",
+}
+ESTADOS_WINDOWS = {
+    "running": "activo", "stopped": "detenido", "start_pending": "iniciando", "continue_pending": "iniciando",
+    "stop_pending": "deteniendo", "pause_pending": "deteniendo", "paused": "pausado",
+}
+ARRANQUE_WINDOWS = {"automatic": "automatico", "manual": "manual", "disabled": "deshabilitado"}
+
+
+def _systemctl(*argumentos: str) -> list[str]:
+    entorno = {**os.environ, "SYSTEMD_COLORS": "0", "LC_ALL": "C"}
+    comando = ["systemctl", *argumentos, "--type=service", "--no-legend", "--no-pager", "--plain"]
+    try:
+        resultado = subprocess.run(comando, capture_output=True, text=True, timeout=15, env=entorno)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ServiciosNoDisponibles(f"no se pudo ejecutar systemctl ({error})") from error
+    if resultado.returncode != 0:
+        detalle = (resultado.stderr or resultado.stdout).strip()[:200]
+        raise ServiciosNoDisponibles(detalle or f"systemctl terminó con el código {resultado.returncode}")
+    return [linea for linea in resultado.stdout.splitlines() if linea.strip()]
+
+
+def servicios_systemd() -> list[dict]:
+    """Servicios cargados (con su estado) más los instalados que se pueden habilitar."""
+    arranques = {}
+    for linea in _systemctl("list-unit-files"):
+        partes = linea.split()
+        if len(partes) >= 2:
+            arranques[partes[0]] = partes[1]
+
+    servicios = {}
+    for linea in _systemctl("list-units", "--all"):
+        partes = linea.split(None, 4)
+        if partes and partes[0] == "●":  # Algunas versiones marcan así las unidades con problemas
+            partes = linea.split(None, 5)[1:]
+        if len(partes) < 4 or partes[1] == "not-found" or not partes[0].endswith(".service"):
+            continue
+        unidad, estado = partes[0], ESTADOS_SYSTEMD.get(partes[2])
+        if estado is None:
+            continue
+        plantilla = re.sub(r"@[^.]*\.service$", "@.service", unidad)  # getty@tty1 -> getty@
+        servicios[unidad] = {
+            "nombre": unidad.removesuffix(".service"),
+            "descripcion": partes[4] if len(partes) > 4 else None,
+            "estado": estado,
+            "arranque": ARRANQUE_SYSTEMD.get(arranques.get(unidad) or arranques.get(plantilla, "")),
+        }
+
+    # Instalados pero sin cargar (p. ej. un redis deshabilitado). Se omiten los auxiliares
+    # "static" y las plantillas, que no son servicios que alguien quiera vigilar.
+    for unidad, estado_fichero in arranques.items():
+        if unidad in servicios or "@" in unidad or estado_fichero not in ("enabled", "disabled", "masked"):
+            continue
+        servicios[unidad] = {
+            "nombre": unidad.removesuffix(".service"),
+            "descripcion": None,
+            "estado": "detenido",
+            "arranque": ARRANQUE_SYSTEMD[estado_fichero],
+        }
+    return sorted(servicios.values(), key=lambda servicio: servicio["nombre"].lower())
+
+
+def servicios_windows() -> list[dict]:
+    servicios = []
+    for servicio in psutil.win_service_iter():
+        try:
+            datos = servicio.as_dict()
+        except (psutil.Error, OSError):  # Servicios protegidos o que desaparecen mientras se leen
+            continue
+        estado = ESTADOS_WINDOWS.get(datos.get("status"))
+        if estado:
+            servicios.append({
+                "nombre": datos["name"],
+                "descripcion": datos.get("display_name") or None,
+                "estado": estado,
+                "arranque": ARRANQUE_WINDOWS.get(datos.get("start_type")),
+            })
+    return sorted(servicios, key=lambda servicio: servicio["nombre"].lower())
+
+
+def leer_servicios() -> list[dict]:
+    if ES_WINDOWS:
+        return servicios_windows()
+    if platform.system().lower() == "linux":
+        return servicios_systemd()
+    raise ServiciosNoDisponibles("solo se admiten Linux con systemd y Windows")
+
+
+def url_servicios(url_metricas: str) -> str | None:
+    """.../api/metricas/ -> .../api/servicios/. Con una ruta personalizada no se envían."""
+    partes = urlsplit(url_metricas)
+    if not partes.path.endswith("/metricas/"):
+        return None
+    ruta = partes.path[: -len("metricas/")] + "servicios/"
+    return urlunsplit((partes.scheme, partes.netloc, ruta, partes.query, ""))
+
+
 def mensaje_de_error(respuesta: requests.Response) -> str:
     """Extrae el motivo legible de una respuesta de error de FastAPI."""
     try:
@@ -215,9 +333,12 @@ ENVIADA, REINTENTAR, DESCARTAR = "enviada", "reintentar", "descartar"
 class Agente:
     """Recoge y envía las métricas. `registrar` recibe cada mensaje para mostrarlo."""
 
-    def __init__(self, url: str, token: str, registrar=print):
+    def __init__(self, url: str, token: str, registrar=print, enviar_servicios: bool = True):
         self._credenciales = (normalizar_url(url), (token or "").strip())
         self.registrar = registrar
+        self.enviar_servicios = enviar_servicios
+        self._proximo_informe_servicios = 0.0
+        self._aviso_servicios = None  # Último aviso mostrado, para no repetirlo cada minuto
         self.pendientes: deque[dict] = deque(maxlen=MAX_PENDIENTES)
         self.carpetas = CacheCarpetas()
         self.sesion = requests.Session()
@@ -235,6 +356,23 @@ class Agente:
             self.registrar(f"Token cambiado: se descartan {len(self.pendientes)} lecturas pendientes del anterior.")
             self.pendientes.clear()
         self._credenciales = (normalizar_url(url), token)
+        self._proximo_informe_servicios = 0.0  # El servidor nuevo recibe la lista en el próximo ciclo
+
+    def _post(self, url: str, cuerpo: dict, token: str) -> requests.Response:
+        """POST al backend sin seguir redirecciones: requests convierte un POST redirigido
+        (301/302) en GET y se perdería el envío.
+
+        El servidor cierra las conexiones inactivas a los pocos segundos (uvicorn, a los 5) y el
+        agente envía justo cada 5: a veces reutiliza una conexión que se está cerrando y falla
+        sin que la petición llegue. En ese caso se repite una vez con una conexión nueva."""
+        argumentos = {"json": cuerpo, "headers": {"x-server-token": token},
+                      "timeout": TIMEOUT_PETICION, "allow_redirects": False}
+        try:
+            return self.sesion.post(url, **argumentos)
+        except requests.ConnectionError as error:
+            if isinstance(error, requests.Timeout):  # Tiempo agotado al conectar: repetir no ayuda
+                raise
+            return self.sesion.post(url, **argumentos)
 
     def _enviar(self, lectura: dict, con_tiempo: bool) -> tuple[str, str]:
         url, token = self._credenciales
@@ -243,9 +381,7 @@ class Agente:
             # Lectura en directo: el backend le pone su propia hora (evita relojes desajustados)
             cuerpo.pop("tiempo", None)
         try:
-            # Sin seguir redirecciones: requests convierte un POST redirigido (301/302) en GET y se pierde la lectura
-            respuesta = self.sesion.post(url, json=cuerpo, headers={"x-server-token": token},
-                                         timeout=TIMEOUT_PETICION, allow_redirects=False)
+            respuesta = self._post(url, cuerpo, token)
         except requests.Timeout:
             return REINTENTAR, "el backend no responde (tiempo de espera agotado)"
         except requests.ConnectionError:
@@ -302,6 +438,52 @@ class Agente:
             if self.pendientes:
                 texto += f" (quedan {len(self.pendientes)})"
         self.registrar(texto)
+        self.informar_servicios()
+
+    def _avisar_servicios(self, aviso: str):
+        if aviso != self._aviso_servicios:
+            self._aviso_servicios = aviso
+            self.registrar(f"SERVICIOS | {aviso}")
+
+    def informar_servicios(self):
+        """Envía la lista completa de servicios del sistema, como mucho una vez por minuto."""
+        if not self.enviar_servicios or time.monotonic() < self._proximo_informe_servicios:
+            return
+        self._proximo_informe_servicios = time.monotonic() + INTERVALO_SERVICIOS_SEGUNDOS
+        url_metricas, token = self._credenciales
+        url = url_servicios(url_metricas)
+        if not url:
+            self._avisar_servicios("no se envían: la URL de la API no termina en /api/metricas/")
+            return
+        try:
+            servicios = leer_servicios()
+        except ServiciosNoDisponibles as error:
+            self._proximo_informe_servicios = time.monotonic() + PAUSA_SERVICIOS_NO_DISPONIBLES
+            self._avisar_servicios(f"no se pueden leer: {error}")
+            return
+        try:
+            respuesta = self._post(url, {"servicios": servicios}, token)
+        except requests.RequestException as error:
+            self._avisar_servicios(f"no se pudo enviar la lista ({type(error).__name__})")
+            return
+        if respuesta.status_code == 404:
+            self._proximo_informe_servicios = time.monotonic() + PAUSA_SERVICIOS_NO_DISPONIBLES
+            self._avisar_servicios("el backend todavía no admite servicios: actualízalo")
+            return
+        if respuesta.status_code != 200:
+            self._avisar_servicios(mensaje_de_error(respuesta))
+            return
+
+        try:
+            alertas = int(respuesta.json().get("alertas", 0))
+        except (ValueError, AttributeError, TypeError):
+            alertas = 0
+        if self._aviso_servicios != "ok" or alertas:
+            texto = f"SERVICIOS | {len(servicios)} enviados"
+            if alertas:
+                texto += f" | {alertas} {'alerta nueva' if alertas == 1 else 'alertas nuevas'} de servicios vigilados"
+            self.registrar(texto)
+        self._aviso_servicios = "ok"
 
     def bucle(self, parar: threading.Event, pausado: threading.Event | None = None):
         """Ejecuta ciclos cada INTERVALO_SEGUNDOS hasta que se active `parar`."""
@@ -401,7 +583,8 @@ def ejecutar_sin_interfaz(argumentos) -> int:
         registrar("Faltan la URL o el token: usa --url y --token, o SMI_API_URL y SMI_TOKEN.")
         return 2
 
-    agente = Agente(url, token, registrar)
+    sin_servicios = argumentos.sin_servicios or os.environ.get("SMI_SIN_SERVICIOS", "").lower() in ("1", "true", "si", "sí")
+    agente = Agente(url, token, registrar, enviar_servicios=not sin_servicios)
     parar = threading.Event()
     # systemd detiene los servicios con SIGTERM; Ctrl+C envía SIGINT
     for senal in (signal.SIGINT, signal.SIGTERM):
@@ -531,7 +714,11 @@ def ejecutar_con_interfaz() -> int:
             self.ajustes = QSettings(ORGANIZACION_QSETTINGS, APLICACION_QSETTINGS)
             proteger_fichero_ajustes(self.ajustes)
 
-            self.agente = Agente(str(self.ajustes.value("api_url", "") or ""), str(self.ajustes.value("token", "") or ""))
+            self.agente = Agente(
+                str(self.ajustes.value("api_url", "") or ""),
+                str(self.ajustes.value("token", "") or ""),
+                enviar_servicios=self.ajustes.value("enviar_servicios", True, type=bool),
+            )
             self.hilo = HiloRecolector(self.agente)
             self.recolectando = False
 
@@ -565,6 +752,8 @@ def ejecutar_con_interfaz() -> int:
             accion("Empezar a recoger al abrir el agente", self.cambiar_auto_iniciar, True,
                    self.ajustes.value("auto_iniciar", True, type=bool))
             accion("Abrir el agente al iniciar sesión", self.cambiar_arranque, True, arranque_activado())
+            accion("Enviar la lista de servicios del sistema", self.cambiar_enviar_servicios, True,
+                   self.agente.enviar_servicios)
             self.menu.addSeparator()
             accion("✖ Salir", self.salir)
 
@@ -615,6 +804,10 @@ def ejecutar_con_interfaz() -> int:
             self.accion_iniciar.setEnabled(True)
             self.accion_parar.setEnabled(False)
 
+        def cambiar_enviar_servicios(self, activo: bool):
+            self.ajustes.setValue("enviar_servicios", activo)
+            self.agente.enviar_servicios = activo
+
         def cambiar_auto_iniciar(self, activo: bool):
             self.ajustes.setValue("auto_iniciar", activo)
 
@@ -644,6 +837,8 @@ def main() -> int:
     parser.add_argument("--sin-interfaz", action="store_true", help="ejecuta sin bandeja del sistema (servidores, systemd)")
     parser.add_argument("--url", help="URL de la API (o variable SMI_API_URL)")
     parser.add_argument("--token", help="token del servidor (o variable SMI_TOKEN)")
+    parser.add_argument("--sin-servicios", action="store_true",
+                        help="no envía la lista de servicios del sistema (o variable SMI_SIN_SERVICIOS=1)")
     argumentos = parser.parse_args()
 
     if argumentos.sin_interfaz:

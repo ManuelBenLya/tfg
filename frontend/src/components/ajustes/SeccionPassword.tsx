@@ -40,7 +40,7 @@ export default function SeccionPassword() {
 
   return (
     <Seccion icono={Lock} titulo="Contraseña" subtitulo="Cambia tu contraseña de acceso (por ejemplo, la temporal que te dio tu administrador).">
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <Campo etiqueta="Contraseña actual">
             <input type="password" required autoComplete="current-password" value={actual} onChange={(e) => setActual(e.target.value)} className={claseInput} />

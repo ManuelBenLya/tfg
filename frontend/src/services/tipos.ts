@@ -88,3 +88,34 @@ export interface ConfiguracionSmtp {
 export interface Mensaje {
   mensaje: string;
 }
+
+// Servicios del sistema (systemd o servicios de Windows) que informa el agente
+export type EstadoServicio =
+  | 'activo' | 'detenido' | 'fallido' | 'iniciando' | 'deteniendo' | 'recargando' | 'pausado' | 'no_encontrado';
+export type Arranque = 'automatico' | 'manual' | 'deshabilitado';
+
+export interface ServicioDisponible {
+  nombre: string;
+  descripcion: string | null;
+  estado: EstadoServicio;
+  arranque: Arranque | null;
+  vigilado: boolean;
+}
+
+export interface ServicioVigilado {
+  id: number;
+  servidor_id: string;
+  servidor_nombre: string;
+  nombre: string;
+  descripcion: string | null;
+  estado: EstadoServicio | null; // null: el agente aún no ha informado
+  arranque: Arranque | null;
+  actualizado: string | null;
+  cambio_estado: string | null;
+}
+
+export interface ServiciosServidor {
+  actualizado: string | null;
+  disponibles: ServicioDisponible[];
+  vigilados: ServicioVigilado[];
+}

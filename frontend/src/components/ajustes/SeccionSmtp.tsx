@@ -60,7 +60,7 @@ export default function SeccionSmtp({ inicial }: { inicial: ConfiguracionSmtp })
       titulo="Correo de la empresa (SMTP)"
       subtitulo="Servidor de correo con el que se envían las alertas y los enlaces de recuperación de contraseña de tu empresa."
     >
-      <form onSubmit={handleGuardar} className="space-y-4">
+      <form onSubmit={handleGuardar} className="flex flex-col gap-4">
         <p className="text-xs text-light">
           Si lo dejas vacío se usa el correo global de la plataforma. La contraseña se guarda cifrada y nunca se muestra.
           Para Brevo, pon «smtp-relay.brevo.com» como servidor y tu clave de API como contraseña.

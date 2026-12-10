@@ -47,38 +47,38 @@ function FormularioLogin() {
   return (
     <>
       {sesionCaducada && !error && (
-        <div className="bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 text-xs font-medium p-3 rounded-lg text-center">
+        <div className="aviso-warn" role="status">
           Tu sesión ha caducado. Vuelve a iniciar sesión.
         </div>
       )}
       {passwordCambiada && !error && (
-        <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 text-xs font-medium p-3 rounded-lg text-center">
+        <div className="aviso-ok" role="status">
           Contraseña restablecida. Ya puedes iniciar sesión con la nueva.
         </div>
       )}
       {error && (
-        <div className="bg-red-500/10 border border-red-500/20 text-red-500 text-xs font-medium p-3 rounded-lg text-center">
+        <div className="aviso-error" role="alert">
           {error}
         </div>
       )}
 
-      <form onSubmit={handleLogin} className="space-y-4">
+      <form onSubmit={handleLogin} className="flex flex-col gap-4">
         <div>
-          <label className="block text-xs font-medium text-light uppercase mb-1.5">Correo electrónico</label>
+          <label htmlFor="email" className="etiqueta mb-1.5 block">Correo electrónico</label>
           <div className="relative">
-            <Mail size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-light" />
-            <input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required className={claseInputAuth} />
+            <Mail size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-light" aria-hidden="true" />
+            <input id="email" type="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} required className={claseInputAuth} />
           </div>
         </div>
 
         <div>
           <div className="flex items-center justify-between mb-1.5">
-            <label className="block text-xs font-medium text-light uppercase">Contraseña</label>
+            <label htmlFor="password" className="etiqueta">Contraseña</label>
             <Link href="/recuperar" className="text-xs text-main hover:underline">¿Has olvidado tu contraseña?</Link>
           </div>
           <div className="relative">
-            <Lock size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-light" />
-            <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required className={claseInputAuth} />
+            <Lock size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-light" aria-hidden="true" />
+            <input id="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required className={claseInputAuth} />
           </div>
         </div>
 

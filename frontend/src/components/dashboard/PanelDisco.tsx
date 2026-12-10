@@ -1,8 +1,11 @@
 "use client";
 
 import { useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 import DiskChart, { type SectorDisco } from '@/components/charts/DiskChart';
+import Panel, { SinDatos } from '@/components/ui/Panel';
+import { formatoNumero } from '@/services/formato';
 import type { Disco, Metrica, Servidor } from '@/services/tipos';
 
 interface DiscoEtiquetado {
@@ -28,11 +31,11 @@ function desglose(disco: Disco): SectorDisco[] {
   }
 
   return [
-    { name: 'Sistema Operativo', value: redondear(so) },
-    { name: 'Bases de Datos', value: redondear(bd) },
-    { name: 'Archivos de Log', value: redondear(logs) },
-    { name: 'Otros Archivos', value: redondear(otros) },
-    { name: 'Espacio Libre', value: redondear(libre) },
+    { name: 'Sistema operativo', value: redondear(so) },
+    { name: 'Bases de datos', value: redondear(bd) },
+    { name: 'Registros (logs)', value: redondear(logs) },
+    { name: 'Otros archivos', value: redondear(otros) },
+    { name: 'Libre', value: redondear(libre) },
   ];
 }
 
@@ -64,43 +67,39 @@ function discosDe(metricas: Metrica[], servidores: Servidor[], conNombre: boolea
 export default function PanelDisco({ metricas, servidores, conNombre }: { metricas: Metrica[]; servidores: Servidor[]; conNombre: boolean }) {
   const [indice, setIndice] = useState(0);
   const discos = discosDe(metricas, servidores, conNombre);
-  const actual = discos[indice < discos.length ? indice : 0];
+  const posicion = indice < discos.length ? indice : 0;
+  const actual = discos[posicion];
+
+  const navegacion = discos.length > 1 && (
+    <div className="flex items-center gap-1">
+      <button onClick={() => setIndice((i) => (i - 1 + discos.length) % discos.length)} className="btn-icono p-1" aria-label="Disco anterior">
+        <ChevronLeft size={16} />
+      </button>
+      <span className="font-mono text-xs text-light">{posicion + 1}/{discos.length}</span>
+      <button onClick={() => setIndice((i) => (i + 1) % discos.length)} className="btn-icono p-1" aria-label="Disco siguiente">
+        <ChevronRight size={16} />
+      </button>
+    </div>
+  );
 
   return (
-    <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-2">
-        <h3 className="text-title font-semibold text-lg">Almacenamiento de Disco</h3>
-        {discos.length > 1 && (
-          <div className="flex items-center gap-2 bg-body p-1 rounded-lg border border-border shadow-sm">
-            <button
-              onClick={() => setIndice((i) => (i - 1 + discos.length) % discos.length)}
-              className="px-2 py-1 text-xs font-semibold text-light hover:text-title rounded bg-surface border border-border hover:bg-body/50 transition-colors cursor-pointer"
-              aria-label="Disco anterior"
-            >
-              &larr;
-            </button>
-            <span className="text-xs text-light px-1">{(indice < discos.length ? indice : 0) + 1}/{discos.length}</span>
-            <button
-              onClick={() => setIndice((i) => (i + 1) % discos.length)}
-              className="px-2 py-1 text-xs font-semibold text-light hover:text-title rounded bg-surface border border-border hover:bg-body/50 transition-colors cursor-pointer"
-              aria-label="Disco siguiente"
-            >
-              &rarr;
-            </button>
-          </div>
-        )}
-      </div>
-
+    <Panel titulo="Disco" extra={navegacion}>
       {actual ? (
-        <>
-          <p className="text-xs font-mono text-main truncate" title={actual.etiqueta}>
-            {actual.etiqueta} · {actual.disco.usage_pct}% usado · {actual.disco.free_gb} GB libres
-          </p>
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <span className="truncate font-mono text-xs text-main" title={actual.etiqueta}>{actual.etiqueta}</span>
+            <div className="flex items-baseline gap-3">
+              <span className="font-mono text-[28px] font-medium leading-none text-title">
+                {formatoNumero(actual.disco.usage_pct)}<span className="ml-1 text-sm text-light">%</span>
+              </span>
+              <span className="font-mono text-xs text-light">{formatoNumero(actual.disco.free_gb)} GB libres</span>
+            </div>
+          </div>
           <DiskChart data={desglose(actual.disco)} />
-        </>
+        </div>
       ) : (
-        <div className="flex h-64 items-center justify-center text-light text-sm">Esperando datos del servidor...</div>
+        <SinDatos>Esperando la primera lectura del agente.</SinDatos>
       )}
-    </div>
+    </Panel>
   );
 }

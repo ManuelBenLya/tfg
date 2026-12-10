@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.db.database import Base, get_db
 from app.core.limitador import limitador
-from app.services import motor_alertas
+from app.services import alertas_servicios, motor_alertas
 
 MASTER_KEY = os.environ["MASTER_SECRET_KEY"]
 
@@ -62,11 +62,9 @@ def limitador_limpio():
 def notificaciones(monkeypatch):
     """Sustituye el envío real de notificaciones (email/Discord/Slack) y registra las llamadas."""
     enviadas = []
-    monkeypatch.setattr(
-        motor_alertas,
-        "enviar_notificaciones_alerta",
-        lambda db, servidor, mensaje: enviadas.append((servidor.id, mensaje)),
-    )
+    registrar = lambda db, servidor, mensaje: enviadas.append((servidor.id, mensaje))
+    monkeypatch.setattr(motor_alertas, "enviar_notificaciones_alerta", registrar)
+    monkeypatch.setattr(alertas_servicios, "enviar_notificaciones_alerta", registrar)
     return enviadas
 
 
@@ -79,6 +77,7 @@ def client(db_session, monkeypatch, notificaciones):
     app.dependency_overrides[get_db] = override_get_db
     # Las tareas en segundo plano abren su propia sesión: que usen también la BD de pruebas
     monkeypatch.setattr(motor_alertas, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(alertas_servicios, "SessionLocal", TestingSessionLocal)
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()

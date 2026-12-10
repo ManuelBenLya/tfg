@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Users, Mail, Lock, Shield, Plus, Loader2, CheckCircle2, Trash2, KeyRound } from 'lucide-react';
+import { KeyRound, Loader2, Plus, Trash2 } from 'lucide-react';
 
+import Panel, { CabeceraPagina } from '@/components/ui/Panel';
 import { useCarga } from '@/hooks/useCarga';
 import { extraerMensajeError } from '@/services/api';
 import { crearEmpleado, eliminarEmpleado, getEmpleados, restablecerPasswordEmpleado } from '@/services/authService';
@@ -81,157 +82,112 @@ export default function EquipoPage() {
   };
 
   if (!usuarioActual || !esAdmin) {
-    return <div className="p-8 flex justify-center"><Loader2 className="animate-spin text-main" /></div>;
+    return <div className="flex justify-center p-8"><Loader2 className="animate-spin text-main" /></div>;
   }
 
   const lista = empleados.datos ?? [];
 
   return (
-    <div className="space-y-6">
-      <header>
-        <h1 className="text-3xl font-bold text-title">Gestión de Equipo</h1>
-        <p className="text-text mt-1">Añade o elimina miembros de la organización y gestiona sus accesos.</p>
-      </header>
+    <div className="mx-auto flex max-w-[1500px] flex-col gap-5">
+      <CabeceraPagina ruta="Organización / Equipo" titulo="Mi equipo" descripcion="Miembros de la organización y sus accesos." />
 
-      {error && <div className="bg-red-500/10 border border-red-500/20 text-red-500 text-sm p-3 rounded-lg">{error}</div>}
-      {exito && (
-        <div className="flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 text-sm p-3 rounded-lg">
-          <CheckCircle2 size={18} />
-          {exito}
-        </div>
-      )}
+      {error && <div className="aviso-error" role="alert">{error}</div>}
+      {exito && <div className="aviso-ok" role="status">{exito}</div>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* PANEL IZQUIERDO: FORMULARIO */}
-        <div className="lg:col-span-1 bg-surface border border-border rounded-xl shadow-sm self-start">
-          <div className="p-4 border-b border-border bg-body/30">
-            <h2 className="font-semibold text-title flex items-center gap-2">
-              <Plus size={18} className="text-main" />
-              Nuevo Empleado
-            </h2>
-          </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Panel titulo="Nuevo miembro" className="self-start">
+          <form onSubmit={handleCrearEmpleado} className="flex flex-col gap-4">
+            <label className="flex flex-col gap-1.5">
+              <span className="etiqueta">Email</span>
+              <input
+                type="email" required value={email} onChange={(e) => setEmail(e.target.value)}
+                className="input" placeholder="tecnico@empresa.com" autoComplete="off"
+              />
+            </label>
 
-          <form onSubmit={handleCrearEmpleado} className="p-6 space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-light uppercase mb-1.5">Email</label>
-              <div className="relative">
-                <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-light" />
-                <input
-                  type="email" required value={email} onChange={(e) => setEmail(e.target.value)}
-                  className="w-full bg-body border border-border rounded-lg pl-9 pr-4 py-2 text-sm text-title focus:outline-none focus:border-main transition-colors"
-                  placeholder="tecnico@empresa.com"
-                />
-              </div>
-            </div>
+            <label className="flex flex-col gap-1.5">
+              <span className="etiqueta">Contraseña temporal</span>
+              <input
+                type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)}
+                className="input" placeholder="Mínimo 8 caracteres" autoComplete="new-password"
+              />
+              <span className="text-xs text-light">Podrá cambiarla en Ajustes tras iniciar sesión.</span>
+            </label>
 
-            <div>
-              <label className="block text-xs font-medium text-light uppercase mb-1.5">Contraseña temporal</label>
-              <div className="relative">
-                <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-light" />
-                <input
-                  type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)}
-                  className="w-full bg-body border border-border rounded-lg pl-9 pr-4 py-2 text-sm text-title focus:outline-none focus:border-main transition-colors"
-                  placeholder="Mínimo 8 caracteres"
-                />
-              </div>
-              <p className="text-[11px] text-light mt-1">El empleado podrá cambiarla en Ajustes tras iniciar sesión.</p>
-            </div>
+            <label className="flex flex-col gap-1.5">
+              <span className="etiqueta">Rol</span>
+              <select value={rol} onChange={(e) => setRol(e.target.value as Rol)} className="input cursor-pointer">
+                <option value="usuario">Técnico: solo ve los servidores asignados</option>
+                <option value="admin">Administrador: control total</option>
+              </select>
+            </label>
 
-            <div>
-              <label className="block text-xs font-medium text-light uppercase mb-1.5">Nivel de acceso (rol)</label>
-              <div className="relative">
-                <Shield size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-light" />
-                <select
-                  value={rol} onChange={(e) => setRol(e.target.value as Rol)}
-                  className="w-full bg-body border border-border rounded-lg pl-9 pr-4 py-2 text-sm text-title focus:outline-none focus:border-main transition-colors appearance-none"
-                >
-                  <option value="usuario">Técnico (solo ve los servidores asignados)</option>
-                  <option value="admin">Administrador (control total)</option>
-                </select>
-              </div>
-            </div>
-
-            <button
-              type="submit" disabled={guardando}
-              className="w-full mt-4 flex items-center justify-center gap-2 bg-main hover:bg-opacity-90 text-white py-2 rounded-lg font-medium transition-all shadow-sm disabled:opacity-50"
-            >
-              {guardando ? <Loader2 size={18} className="animate-spin" /> : 'Registrar Empleado'}
+            <button type="submit" disabled={guardando} className="btn-primario mt-1">
+              {guardando ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
+              Añadir al equipo
             </button>
           </form>
-        </div>
+        </Panel>
 
-        {/* PANEL DERECHO: LISTA DE EQUIPO */}
-        <div className="lg:col-span-2">
-          <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
-            <div className="p-4 border-b border-border bg-body/30">
-              <h2 className="font-semibold text-title flex items-center gap-2">
-                <Users size={18} className="text-main" />
-                Directorio de la Organización
-              </h2>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-border bg-body/50 text-light text-xs uppercase tracking-wider">
-                    <th className="py-3 px-6 font-semibold">Usuario</th>
-                    <th className="py-3 px-6 font-semibold">Rol</th>
-                    <th className="py-3 px-6 font-semibold text-right">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border text-sm">
-                  {empleados.cargando ? (
-                    <tr>
-                      <td colSpan={3} className="py-8 text-center"><Loader2 className="animate-spin text-main mx-auto" /></td>
-                    </tr>
-                  ) : lista.length === 0 ? (
-                    <tr>
-                      <td colSpan={3} className="py-8 text-center text-light">No hay más usuarios en la organización.</td>
-                    </tr>
-                  ) : (
-                    lista.map((emp) => {
-                      const soyYo = emp.id === usuarioActual.id;
-                      return (
-                        <tr key={emp.id} className="hover:bg-body/30 transition-colors">
-                          <td className="py-3 px-6 font-medium text-title">
-                            {emp.email} {soyYo && <span className="text-xs text-light font-normal">(tú)</span>}
-                          </td>
-                          <td className="py-3 px-6">
-                            {emp.rol === 'admin' ? (
-                              <span className="text-xs bg-amber-500/10 text-amber-500 px-2 py-1 rounded font-medium border border-amber-500/20">Administrador</span>
-                            ) : (
-                              <span className="text-xs bg-blue-500/10 text-blue-500 px-2 py-1 rounded font-medium border border-blue-500/20">Técnico</span>
-                            )}
-                          </td>
-                          <td className="py-3 px-6 text-right">
-                            <div className="inline-flex gap-1">
-                              <button
-                                onClick={() => handleRestablecerPassword(emp)}
-                                disabled={soyYo}
-                                title={soyYo ? 'Cambia tu contraseña en Ajustes' : 'Asignar una contraseña temporal'}
-                                className="inline-flex p-2 text-light hover:text-amber-500 hover:bg-body rounded-lg transition-colors disabled:opacity-30 disabled:hover:text-light disabled:hover:bg-transparent"
-                              >
-                                <KeyRound size={16} />
-                              </button>
-                              <button
-                                onClick={() => handleEliminarEmpleado(emp)}
-                                disabled={soyYo}
-                                title={soyYo ? 'No puedes borrarte a ti mismo' : 'Eliminar empleado'}
-                                className="inline-flex p-2 text-light hover:text-red-500 hover:bg-body rounded-lg transition-colors disabled:opacity-30 disabled:hover:text-light disabled:hover:bg-transparent"
-                              >
-                                <Trash2 size={16} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
+        <Panel titulo="Directorio" extra={<span className="font-mono text-xs text-light">{lista.length} miembros</span>} className="lg:col-span-2">
+          <div className="-mx-4 -mb-4 overflow-x-auto">
+            <table className="tabla">
+              <thead>
+                <tr>
+                  <th scope="col" className="!pl-4">Usuario</th>
+                  <th scope="col">Rol</th>
+                  <th scope="col" className="!pr-4 text-right"><span className="sr-only">Acciones</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {empleados.cargando ? (
+                  <tr><td colSpan={3} className="py-8 text-center"><Loader2 className="mx-auto animate-spin text-main" /></td></tr>
+                ) : lista.length === 0 ? (
+                  <tr><td colSpan={3} className="py-8 text-center text-light">No hay más usuarios en la organización.</td></tr>
+                ) : (
+                  lista.map((emp) => {
+                    const soyYo = emp.id === usuarioActual.id;
+                    return (
+                      <tr key={emp.id}>
+                        <th scope="row" className="!pl-4">
+                          <span className="font-mono text-[13px] text-title">{emp.email}</span>
+                          {soyYo && <span className="ml-2 text-xs text-light">(tú)</span>}
+                        </th>
+                        <td>
+                          <span className={`font-mono text-[11px] uppercase tracking-[0.06em] ${emp.rol === 'admin' ? 'text-main' : 'text-light'}`}>
+                            {emp.rol === 'admin' ? 'Administrador' : 'Técnico'}
+                          </span>
+                        </td>
+                        <td className="!pr-4 text-right">
+                          <div className="inline-flex gap-0.5">
+                            <button
+                              onClick={() => handleRestablecerPassword(emp)}
+                              disabled={soyYo}
+                              title={soyYo ? 'Cambia tu contraseña en Ajustes' : 'Asignar una contraseña temporal'}
+                              aria-label={`Contraseña temporal para ${emp.email}`}
+                              className="btn-icono"
+                            >
+                              <KeyRound size={16} />
+                            </button>
+                            <button
+                              onClick={() => handleEliminarEmpleado(emp)}
+                              disabled={soyYo}
+                              title={soyYo ? 'No puedes borrarte a ti mismo' : 'Eliminar del equipo'}
+                              aria-label={`Eliminar a ${emp.email}`}
+                              className="btn-icono hover:!bg-danger/10 hover:!text-danger"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
-        </div>
+        </Panel>
       </div>
     </div>
   );

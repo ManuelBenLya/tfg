@@ -8,39 +8,50 @@ import RamChart from '@/components/charts/RamChart';
 import type { PuntoGrafica } from '@/components/charts/tipos';
 import ListaNodos from '@/components/dashboard/ListaNodos';
 import PanelDisco from '@/components/dashboard/PanelDisco';
+import PanelServicios from '@/components/dashboard/PanelServicios';
 import SelectorRango from '@/components/dashboard/SelectorRango';
 import SelectorVista from '@/components/dashboard/SelectorVista';
+import Panel, { CabeceraPagina, SinDatos } from '@/components/ui/Panel';
+import { ESTADOS_PROBLEMA } from '@/components/ui/Estado';
+import { useAhora } from '@/hooks/useAhora';
 import { useCarga } from '@/hooks/useCarga';
 import { getAlertasPendientes } from '@/services/alertaService';
 import { extraerMensajeError } from '@/services/api';
-import { describirIntervalo, formatoEjeTiempo } from '@/services/formato';
+import { describirIntervalo, formatoEjeTiempo, formatoNumero } from '@/services/formato';
 import { getSerie, getUltimas } from '@/services/metricaService';
+import { getVigilados } from '@/services/servicioService';
 import { getServidores } from '@/services/servidorService';
+import { useUsuarioActual } from '@/services/sesion';
 import type { Rango } from '@/services/tipos';
 
-const media = (valores: number[]) =>
-  valores.length ? Number((valores.reduce((a, b) => a + b, 0) / valores.length).toFixed(1)) : null;
+const media = (valores: number[]) => (valores.length ? valores.reduce((a, b) => a + b, 0) / valores.length : null);
 
-function Tarjeta({ titulo, valor, color = 'text-title' }: { titulo: string; valor: string; color?: string }) {
+function Kpi({ etiqueta, valor, unidad, sub, tono = 'text-title' }: {
+  etiqueta: string;
+  valor: string;
+  unidad?: string;
+  sub: React.ReactNode;
+  tono?: string;
+}) {
   return (
-    <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-      <h3 className="text-light font-medium">{titulo}</h3>
-      <p className={`text-3xl font-bold mt-2 truncate ${color}`}>{valor}</p>
+    <div className="panel flex min-w-0 flex-col gap-2.5 p-4">
+      <span className="etiqueta">{etiqueta}</span>
+      <span className={`truncate font-mono text-[30px] font-medium leading-none tracking-tight ${tono}`}>
+        {valor}
+        {unidad && <span className="ml-1 text-base text-light">{unidad}</span>}
+      </span>
+      <span className="truncate text-xs text-light">{sub}</span>
     </div>
   );
 }
 
-function SinDatos({ alto = 'h-64' }: { alto?: string }) {
-  return (
-    <div className={`flex ${alto} items-center justify-center text-light text-sm text-center px-4`}>
-      Sin datos en este periodo. Comprueba que el agente está en marcha.
-    </div>
-  );
-}
+const SIN_LECTURAS = 'Sin datos en este periodo. Comprueba que el agente está en marcha.';
 
 export default function DashboardPage() {
+  const usuario = useUsuarioActual();
   const [rango, setRango] = useState<Rango>('1h');
   const [vistaElegida, setVistaElegida] = useState('all');
+  const ahora = useAhora();
 
   const servidores = useCarga(getServidores, 'servidores', 10000);
   const listaServidores = servidores.datos ?? [];
@@ -54,6 +65,7 @@ export default function DashboardPage() {
   const serie = useCarga(() => getSerie(rango, vista), `serie|${rango}|${vista}`, rango === '15m' || rango === '1h' ? 10000 : 60000);
   const ultimas = useCarga(() => getUltimas(vista), `ultimas|${vista}`, 10000);
   const alertas = useCarga(getAlertasPendientes, 'alertas', 15000);
+  const vigilados = useCarga(() => getVigilados(vista), `vigilados|${vista}`, 20000);
 
   const datosGraficas: PuntoGrafica[] = (serie.datos?.puntos ?? []).map((p) => ({
     time: formatoEjeTiempo(p.tiempo, rango),
@@ -71,67 +83,78 @@ export default function DashboardPage() {
   const ramActual = media(lecturasActuales.flatMap((m) => (m.ram_usage_pct === null ? [] : [m.ram_usage_pct])));
 
   const alertasVista = (alertas.datos ?? []).filter((a) => vista === 'all' || a.servidor_id === vista);
+  const serviciosConProblemas = (vigilados.datos ?? []).filter((s) => s.estado && ESTADOS_PROBLEMA.includes(s.estado)).length;
   const errorCarga = servidores.error || serie.error;
+  const intervalo = serie.datos && hayDatos && (
+    <span className="font-mono text-xs text-light">media cada {describirIntervalo(serie.datos.intervalo_segundos)}</span>
+  );
+  const sufijoMedia = servidorElegido ? 'actual' : `media de ${online.size} online`;
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold text-title">Resumen del Sistema</h1>
-          <p className="text-text mt-2">Visión general de la infraestructura monitorizada.</p>
-        </div>
-
-        <div className="flex flex-col sm:flex-row items-center gap-3">
-          <SelectorRango valor={rango} onChange={setRango} />
-          <SelectorVista servidores={listaServidores} valor={vista} onChange={setVistaElegida} />
-        </div>
-      </header>
+    <div className="mx-auto flex max-w-[1500px] flex-col gap-5">
+      <CabeceraPagina ruta={`Infraestructura / ${servidorElegido?.nombre ?? 'Resumen'}`} titulo="Resumen del sistema">
+        <SelectorRango valor={rango} onChange={setRango} />
+        <SelectorVista servidores={listaServidores} valor={vista} onChange={setVistaElegida} />
+      </CabeceraPagina>
 
       {errorCarga ? (
-        <div className="bg-red-500/10 border border-red-500/20 text-red-500 text-sm p-3 rounded-lg">
-          {extraerMensajeError(errorCarga, 'No se pudieron cargar los datos del panel.')}
-        </div>
+        <div className="aviso-error">{extraerMensajeError(errorCarga, 'No se pudieron cargar los datos del panel.')}</div>
       ) : null}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {servidorElegido ? (
-          <Tarjeta titulo="Dirección IP" valor={servidorElegido.ip_direccion} />
+          <Kpi
+            etiqueta="Estado"
+            valor={servidorElegido.estado === 'Online' ? 'ONLINE' : 'OFFLINE'}
+            tono={servidorElegido.estado === 'Online' ? 'text-ok' : 'text-light'}
+            sub={<span className="font-mono">{servidorElegido.ip_direccion}</span>}
+          />
         ) : (
-          <Tarjeta titulo="Servidores Online" valor={`${online.size} / ${listaServidores.length}`} />
+          <Kpi
+            etiqueta="Servidores online"
+            valor={`${online.size}/${listaServidores.length}`}
+            tono={listaServidores.length > 0 && online.size < listaServidores.length ? 'text-warn' : 'text-title'}
+            sub={listaServidores.length === online.size ? 'todos responden' : `${listaServidores.length - online.size} sin conexión`}
+          />
         )}
-        <Tarjeta titulo="Alertas Pendientes" valor={String(alertasVista.length)} color="text-red-500" />
-        <Tarjeta titulo={`CPU ${servidorElegido ? '' : 'Media '}Actual`} valor={cpuActual === null ? '—' : `${cpuActual}%`} color="text-main" />
-        <Tarjeta titulo={`RAM ${servidorElegido ? '' : 'Media '}Actual`} valor={ramActual === null ? '—' : `${ramActual}%`} color="text-emerald-500" />
+        <Kpi
+          etiqueta="Alertas pendientes"
+          valor={String(alertasVista.length)}
+          tono={alertasVista.length > 0 ? 'text-warn' : 'text-title'}
+          sub={serviciosConProblemas > 0
+            ? <span className="text-danger">{serviciosConProblemas} {serviciosConProblemas === 1 ? 'servicio vigilado con problemas' : 'servicios vigilados con problemas'}</span>
+            : alertasVista.length > 0 ? 'revísalas en Alertas' : 'nada pendiente'}
+        />
+        <Kpi
+          etiqueta="CPU"
+          valor={cpuActual === null ? '—' : formatoNumero(cpuActual)}
+          unidad={cpuActual === null ? undefined : '%'}
+          sub={servidorElegido ? `umbral ${servidorElegido.umbral_cpu ?? 90} %` : sufijoMedia}
+        />
+        <Kpi
+          etiqueta="RAM"
+          valor={ramActual === null ? '—' : formatoNumero(ramActual)}
+          unidad={ramActual === null ? undefined : '%'}
+          sub={servidorElegido ? `umbral ${servidorElegido.umbral_ram ?? 90} %` : sufijoMedia}
+        />
       </div>
 
-      <ListaNodos servidores={listaServidores} />
-
-      <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <h3 className="text-title font-semibold text-lg">Rendimiento de CPU</h3>
-            <span className="text-xs font-medium bg-body text-light px-2.5 py-1 rounded-full border border-border">
-              {servidorElegido?.nombre ?? 'Toda la Infraestructura'}
-            </span>
-          </div>
-          {serie.datos && (
-            <span className="text-xs text-light">Media cada {describirIntervalo(serie.datos.intervalo_segundos)}</span>
-          )}
-        </div>
-        {hayDatos ? <CpuChart data={datosGraficas} /> : <SinDatos alto="h-72" />}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <Panel titulo="CPU · %" extra={intervalo} className="xl:col-span-2">
+          {hayDatos ? <CpuChart data={datosGraficas} /> : <SinDatos alto="h-64">{SIN_LECTURAS}</SinDatos>}
+        </Panel>
+        <ListaNodos servidores={listaServidores} vista={vista} onElegir={setVistaElegida} />
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-          <h3 className="text-title font-semibold text-lg">Memoria RAM en uso (%)</h3>
-          {hayRam ? <RamChart data={datosGraficas} /> : <SinDatos />}
-        </div>
+      <PanelServicios servicios={vigilados.datos} conServidor={!servidorElegido} esAdmin={usuario?.rol === 'admin'} ahora={ahora} />
 
-        <div className="bg-surface p-6 rounded-xl border border-border shadow-sm transition-colors duration-200">
-          <h3 className="text-title font-semibold text-lg">Latencia de Red (ms)</h3>
-          {hayDatos ? <NetworkChart data={datosGraficas} /> : <SinDatos />}
-        </div>
-
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Panel titulo="RAM · %">
+          {hayRam ? <RamChart data={datosGraficas} /> : <SinDatos alto="h-52">{SIN_LECTURAS}</SinDatos>}
+        </Panel>
+        <Panel titulo="Latencia · ms">
+          {hayDatos ? <NetworkChart data={datosGraficas} /> : <SinDatos alto="h-52">{SIN_LECTURAS}</SinDatos>}
+        </Panel>
         <PanelDisco metricas={ultimas.datos ?? []} servidores={listaServidores} conNombre={vista === 'all'} />
       </div>
     </div>

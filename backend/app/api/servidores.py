@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
+from app.crud import servicio as crud_servicio
 from app.crud import servidor as crud_servidor
 from app.db.database import get_db
 from app.models.models import Servidor, Usuario
@@ -20,6 +21,7 @@ from app.schemas.servidor import (
     TokenRegeneradoResponse,
     UmbralesUpdate,
 )
+from app.schemas.servicio import ServiciosServidorResponse, VigiladosUpdate
 from app.services.pdf_generator import crear_reporte_pdf
 
 
@@ -184,6 +186,25 @@ def descargar_reporte_pdf(
     }
 
     return StreamingResponse(pdf_buffer, media_type="application/pdf", headers=headers)
+
+
+# -------------------------------------------------------------------
+# SERVICIOS DEL SISTEMA
+# -------------------------------------------------------------------
+@router.get("/{servidor_id}/servicios", response_model=ServiciosServidorResponse)
+def obtener_servicios(servidor: Servidor = Depends(get_servidor_permitido)):
+    """Último informe de servicios del agente (para elegir cuáles vigilar) y los vigilados."""
+    return crud_servicio.servicios_de_servidor(servidor)
+
+
+@router.put("/{servidor_id}/servicios-vigilados", response_model=ServiciosServidorResponse)
+def actualizar_servicios_vigilados(
+    datos: VigiladosUpdate,
+    db: Session = Depends(get_db),
+    servidor: Servidor = Depends(get_servidor_admin),
+):
+    """Sustituye la lista de servicios vigilados del servidor (solo administradores)."""
+    return crud_servicio.actualizar_vigilados(db, servidor, datos.nombres)
 
 
 # -------------------------------------------------------------------

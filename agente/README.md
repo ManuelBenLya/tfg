@@ -50,6 +50,7 @@ python agente.py --sin-interfaz --url https://api-monitor-tfg.onrender.com --tok
 ```
 
 También lee las variables de entorno `SMI_API_URL` y `SMI_TOKEN`. Los mensajes salen por la consola.
+Con `--sin-servicios` (o `SMI_SIN_SERVICIOS=1`) no envía la lista de servicios del sistema.
 
 ### Como servicio de systemd
 
@@ -91,7 +92,20 @@ Si el backend no responde, el agente guarda las lecturas (hasta 1 hora) y las re
 original al recuperar la conexión, así que en las gráficas no queda un hueco. Las lecturas reenviadas
 no generan alertas, porque ya no son actuales. Si el token no es válido, el agente lo indica y no guarda nada.
 
-## 5. Generar un ejecutable
+## 5. Servicios del sistema
+
+Además de las métricas, el agente envía cada minuto la lista de servicios del equipo con su estado
+y su tipo de arranque, para que en el panel se puedan elegir los que se vigilan:
+
+- **Linux:** unidades de systemd (`systemctl list-units` y `list-unit-files`). Se incluyen las cargadas
+  y las instaladas que se pueden habilitar aunque estén paradas. Sin systemd no se envía nada.
+- **Windows:** servicios de Windows (`psutil.win_service_iter`).
+
+No hace falta ejecutar el agente como administrador para leerlos. En el menú de la bandeja se puede
+desactivar con **Enviar la lista de servicios del sistema**; sin interfaz, con `--sin-servicios`.
+Si el backend todavía no admite servicios, el agente lo indica una vez y sigue enviando métricas.
+
+## 6. Generar un ejecutable
 
 ```bash
 pip install pyinstaller

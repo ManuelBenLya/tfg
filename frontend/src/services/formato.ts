@@ -25,3 +25,16 @@ export const formatoFechaHora = (iso: string) =>
 
 export const describirIntervalo = (segundos: number) =>
   segundos < 60 ? `${segundos} s` : segundos < 3600 ? `${segundos / 60} min` : `${segundos / 3600} h`;
+
+/** Número con coma decimal, como se escribe en español: 27,9 */
+export const formatoNumero = (valor: number, decimales = 1) =>
+  valor.toLocaleString('es-ES', { minimumFractionDigits: 0, maximumFractionDigits: decimales });
+
+/** Tiempo transcurrido en texto corto: "hace 12 s", "hace 4 min", "hace 3 h", "hace 2 d". */
+export const haceTiempo = (iso: string, ahora = Date.now()) => {
+  const segundos = Math.max(0, Math.round((ahora - new Date(iso).getTime()) / 1000));
+  if (segundos < 60) return `hace ${segundos} s`;
+  if (segundos < 3600) return `hace ${Math.floor(segundos / 60)} min`;
+  if (segundos < 86400) return `hace ${Math.floor(segundos / 3600)} h`;
+  return `hace ${Math.floor(segundos / 86400)} d`;
+};

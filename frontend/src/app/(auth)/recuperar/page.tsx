@@ -32,20 +32,20 @@ export default function RecuperarPage() {
     <TarjetaAuth titulo="Recuperar contraseña" subtitulo="Te enviaremos un enlace para elegir una contraseña nueva.">
       {mensaje ? (
         <div className="space-y-4 text-center">
-          <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 text-sm p-3 rounded-lg">{mensaje}</div>
+          <div className="aviso-ok text-left" role="status">{mensaje}</div>
           <p className="text-xs text-light">
             Revisa también la carpeta de spam. El enlace caduca en 30 minutos. Si no llega, pide a un administrador
             de tu empresa que te asigne una contraseña temporal desde «Mi Equipo».
           </p>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {error && <div className="bg-red-500/10 border border-red-500/20 text-red-500 text-xs font-medium p-3 rounded-lg text-center">{error}</div>}
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          {error && <div className="aviso-error" role="alert">{error}</div>}
           <div>
-            <label className="block text-xs font-medium text-light uppercase mb-1.5">Correo electrónico</label>
+            <label htmlFor="email" className="etiqueta mb-1.5 block">Correo electrónico</label>
             <div className="relative">
-              <Mail size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-light" />
-              <input type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={claseInputAuth} />
+              <Mail size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-light" aria-hidden="true" />
+              <input id="email" type="email" required autoComplete="email" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} className={claseInputAuth} />
             </div>
           </div>
           <button type="submit" disabled={enviando} className={claseBotonAuth}>

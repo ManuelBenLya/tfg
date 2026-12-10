@@ -1,12 +1,13 @@
 "use client";
 
-import { Key, User } from 'lucide-react';
+import { User } from 'lucide-react';
 
 import SeccionAgente from '@/components/ajustes/SeccionAgente';
 import SeccionNotificaciones from '@/components/ajustes/SeccionNotificaciones';
 import SeccionPassword from '@/components/ajustes/SeccionPassword';
 import SeccionSmtp from '@/components/ajustes/SeccionSmtp';
-import { Aviso, Seccion } from '@/components/ajustes/Seccion';
+import { Aviso, Campo, Seccion } from '@/components/ajustes/Seccion';
+import { CabeceraPagina } from '@/components/ui/Panel';
 import { useCarga } from '@/hooks/useCarga';
 import { extraerMensajeError } from '@/services/api';
 import { getMeAPI, getSmtpEmpresa } from '@/services/authService';
@@ -24,7 +25,7 @@ export default function SettingsPage() {
   const perfil = useCarga(() => getMeAPI(), 'perfil');
 
   if (perfil.cargando) {
-    return <div className="p-8 text-light text-sm animate-pulse">Cargando configuración...</div>;
+    return <div className="animate-pulse p-8 text-sm text-light">Cargando ajustes...</div>;
   }
   if (!perfil.datos) {
     return <Aviso tipo="error" texto={extraerMensajeError(perfil.error, 'No se pudo cargar tu perfil.')} />;
@@ -33,28 +34,21 @@ export default function SettingsPage() {
   const usuario = perfil.datos;
 
   return (
-    <div className="space-y-6 max-w-4xl pb-10">
-      <header>
-        <h1 className="text-3xl font-bold text-title">Ajustes de la Plataforma</h1>
-        <p className="text-text mt-1">Tu cuenta, los canales de alerta y la instalación del agente.</p>
-      </header>
+    <div className="mx-auto flex max-w-5xl flex-col gap-4 pb-10">
+      <div className="mb-1">
+        <CabeceraPagina ruta="Cuenta / Ajustes" titulo="Ajustes" descripcion="Tu cuenta, los canales de aviso y la instalación del agente." />
+      </div>
 
-      <Seccion icono={User} titulo="Perfil de Cuenta" subtitulo="Información personal y nivel de acceso.">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div>
-            <label className="block text-xs font-medium text-light uppercase mb-1.5">Correo electrónico</label>
-            <input
-              type="email" disabled value={usuario.email}
-              className="w-full bg-body/50 border border-border rounded-lg px-3.5 py-2 text-light text-sm font-mono cursor-not-allowed"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-light uppercase mb-1.5">Rol en el sistema</label>
-            <div className="w-full bg-body border border-border rounded-lg px-3.5 py-2 text-title text-sm flex items-center gap-2">
-              <Key size={14} className="text-amber-500" />
-              <span className="font-medium text-amber-500">{usuario.rol === 'admin' ? 'Administrador' : 'Técnico'}</span>
-            </div>
-          </div>
+      <Seccion icono={User} titulo="Cuenta" subtitulo="Tu correo y tu nivel de acceso.">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <Campo etiqueta="Correo electrónico">
+            <input type="email" disabled value={usuario.email} className="input font-mono" />
+          </Campo>
+          <Campo etiqueta="Rol">
+            <span className="flex items-center rounded border border-border bg-body px-3 py-2 font-mono text-[13px] uppercase tracking-[0.04em] text-main">
+              {usuario.rol === 'admin' ? 'Administrador' : 'Técnico'}
+            </span>
+          </Campo>
         </div>
       </Seccion>
 

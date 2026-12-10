@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Integer, Boolean, DateTime, ForeignKey, Table, Float, JSON
+from sqlalchemy import Column, String, Integer, Boolean, DateTime, ForeignKey, Table, Float, JSON, UniqueConstraint
 from sqlalchemy.sql import func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -79,12 +79,20 @@ class Servidor(Base):
     umbral_disco = Column(Float, default=90.0)
     umbral_red = Column(Float, default=500.0)
 
+    # Última lista completa de servicios del sistema que envió el agente (systemd o servicios
+    # de Windows). Solo se guarda la foto más reciente: sirve para elegir cuáles vigilar.
+    servicios_json = Column(JSON, nullable=True)
+    servicios_actualizado = Column(DateTime, nullable=True)  # UTC sin zona
+
     empresa = relationship("Empresa", back_populates="servidores")
     usuarios_con_acceso = relationship("Usuario", secondary=usuario_servidor, back_populates="servidores_supervisados")
     # passive_deletes=True: un servidor puede tener cientos de miles de métricas; sin esta opción
     # SQLAlchemy las cargaría todas en memoria para borrarlas una a una al eliminar el servidor
     metricas = relationship("MetricaHardware", back_populates="servidor", cascade="all, delete-orphan", passive_deletes=True)
     alertas = relationship("Alerta", back_populates="servidor", cascade="all, delete-orphan", passive_deletes=True)
+    servicios_vigilados = relationship(
+        "ServicioVigilado", back_populates="servidor", cascade="all, delete-orphan", passive_deletes=True
+    )
 
 
 class MetricaHardware(Base):
@@ -131,3 +139,25 @@ class Alerta(Base):
     tiempo = Column(DateTime(timezone=True), server_default=func.now())
 
     servidor = relationship("Servidor", back_populates="alertas")
+
+
+class ServicioVigilado(Base):
+    """
+    Servicio del sistema que un administrador ha decidido vigilar en un servidor. Guarda su
+    último estado conocido; cuando pasa a fallido, detenido o deja de existir se crea una alerta.
+    """
+    __tablename__ = "servicios_vigilados"
+    __table_args__ = (UniqueConstraint("servidor_id", "nombre", name="uq_servicio_vigilado"),)
+
+    id = Column(Integer, primary_key=True)
+    servidor_id = Column(UUID(as_uuid=True), ForeignKey("servidores.id", ondelete="CASCADE"), nullable=False, index=True)
+    nombre = Column(String(255), nullable=False)
+    descripcion = Column(String(500), nullable=True)
+    # activo, detenido, fallido, iniciando, deteniendo, recargando, pausado o no_encontrado.
+    # Nulo hasta que el agente informe por primera vez.
+    estado = Column(String(20), nullable=True)
+    arranque = Column(String(20), nullable=True)  # automatico, manual o deshabilitado
+    actualizado = Column(DateTime, nullable=True)  # último informe del agente (UTC sin zona)
+    cambio_estado = Column(DateTime, nullable=True)  # desde cuándo está en el estado actual
+
+    servidor = relationship("Servidor", back_populates="servicios_vigilados")
