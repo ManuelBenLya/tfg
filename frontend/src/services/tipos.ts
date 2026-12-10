@@ -120,6 +120,7 @@ export interface ServicioVigilado {
   estado: EstadoServicio | null; // null: el agente aún no ha informado
   arranque: Arranque | null;
   detalle: DetalleServicio | null;
+  acciones: AccionServicio[]; // Las que el agente admite ahora (vacío si no tiene --permitir-acciones)
   actualizado: string | null;
   cambio_estado: string | null;
 }
@@ -134,6 +135,24 @@ export interface DatosComprobacion {
   url: string;
   codigo_esperado: number | null; // null: vale cualquier 2xx o 3xx
   latencia_max_ms: number | null; // null: sin límite
+}
+
+export type EstadoAccion = 'pendiente' | 'enviada' | 'completada' | 'fallida' | 'caducada';
+
+/** Acción pedida desde el panel sobre un servicio vigilado (también es el registro de auditoría). */
+export interface AccionRegistro {
+  id: number;
+  servidor_id: string;
+  servidor_nombre: string;
+  origen: Origen;
+  nombre: string;
+  accion: AccionServicio;
+  estado: EstadoAccion;
+  resultado: string | null;
+  usuario_email: string | null;
+  creada: string;
+  enviada: string | null;
+  terminada: string | null;
 }
 
 export interface ComprobacionHttp extends DatosComprobacion {

@@ -97,6 +97,9 @@ class Servidor(Base):
         "ComprobacionHttp", back_populates="servidor", cascade="all, delete-orphan", passive_deletes=True,
         order_by="ComprobacionHttp.nombre",
     )
+    acciones_servicio = relationship(
+        "AccionServicio", back_populates="servidor", cascade="all, delete-orphan", passive_deletes=True
+    )
 
 
 class MetricaHardware(Base):
@@ -188,3 +191,28 @@ class ComprobacionHttp(Base):
     creada = Column(DateTime, nullable=True)
 
     servidor = relationship("Servidor", back_populates="comprobaciones_http")
+
+
+class AccionServicio(Base):
+    """
+    Orden de reiniciar, parar o arrancar un servicio vigilado, pedida desde el panel por un
+    administrador. El agente la recoge en la respuesta a su siguiente envío de métricas (nunca
+    escucha conexiones) y devuelve el resultado. La tabla es también el registro de auditoría.
+    """
+    __tablename__ = "acciones_servicio"
+
+    id = Column(Integer, primary_key=True)
+    servidor_id = Column(UUID(as_uuid=True), ForeignKey("servidores.id", ondelete="CASCADE"), nullable=False, index=True)
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id", ondelete="SET NULL"), nullable=True)
+    usuario_email = Column(String(255), nullable=True)  # Se conserva aunque se borre el usuario
+    origen = Column(String(20), nullable=False)
+    nombre = Column(String(255), nullable=False)
+    accion = Column(String(20), nullable=False)  # reiniciar, parar o arrancar
+    # pendiente -> enviada -> completada o fallida; caducada si el agente no la recoge o no responde
+    estado = Column(String(20), nullable=False, default="pendiente")
+    resultado = Column(String(500), nullable=True)
+    creada = Column(DateTime, nullable=False)
+    enviada = Column(DateTime, nullable=True)
+    terminada = Column(DateTime, nullable=True)
+
+    servidor = relationship("Servidor", back_populates="acciones_servicio")

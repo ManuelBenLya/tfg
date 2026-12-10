@@ -55,7 +55,8 @@ El ecosistema conecta tres capas complementarias:
 - **Supervisión de Almacenamiento Granular:** Medición del tamaño de directorios críticos del sistema operativo, motores de bases de datos y carpetas de registros (*logs*).
 - **Arquitectura SaaS Multi-Tenant Estricta:** Aislamiento lógico de empresas mediante identificadores únicos (`UUID`), garantizando la privacidad de los datos entre diferentes organizaciones.
 - **Control de Acceso Basado en Roles (RBAC):** Perfiles diferenciados de Administrador (ve y gestiona todos los servidores, empleados y el SMTP de la empresa) y Técnico (supervisa solo los servidores que se le asignan).
-- **Servicios Vigilados:** El agente envía cada minuto la lista de servicios del sistema (unidades de systemd en Linux, servicios de Windows) con su estado: activo, detenido, fallido, iniciándose, deteniéndose, recargando o pausado. Desde el panel se consultan y se eligen los importantes (nginx, postgresql...); si alguno falla, se detiene o desaparece del sistema, se genera una alerta. Un servicio que se reinicia en bucle no genera una alerta por cada caída (ventana de 15 minutos).
+- **Servicios Vigilados:** El agente envía cada minuto los servicios del equipo de cuatro orígenes: **sistema** (systemd o servicios de Windows), **Docker/Compose** (agrupados por servicio de Compose, con réplicas, reinicios y healthcheck), **Kubernetes** (deployments, statefulsets y daemonsets, con réplicas listas y pods en `CrashLoopBackOff`) y **comprobaciones HTTP** definidas en el panel y ejecutadas desde el propio servidor. Estados: activo, degradado (funciona a medias), detenido, fallido, iniciándose, deteniéndose, recargando o pausado. Desde el panel se eligen los importantes; si alguno falla, se degrada, se detiene o desaparece, se genera una alerta. Un servicio que se reinicia en bucle no genera una alerta por cada caída (ventana de 15 minutos).
+- **Acciones remotas:** Los administradores pueden reiniciar, parar y arrancar los servicios vigilados desde la página **Servicios** (systemctl, docker o kubectl). Desactivadas por defecto en el agente (`--permitir-acciones`); el agente no abre puertos: recoge las órdenes en la respuesta de su envío de métricas. Cada acción queda en un historial con el usuario, la hora y el resultado. Riesgos y medidas en [agente/README.md](agente/README.md#6-acciones-remotas-reiniciar-parar-arrancar).
 - **Sistema de Alertas Inteligente:** Detección automática al rebasar umbrales configurables por servidor o al fallar un servicio vigilado, con soporte de notificaciones multicanal:
   - Correo electrónico corporativo (configuración SMTP propia por empresa).
   - Webhooks de Discord.
@@ -108,6 +109,9 @@ El ecosistema conecta tres capas complementarias:
 │   └── package.json            # Dependencias de Node.js
 ├── agente/                     # Agente de monitorización
 │   ├── agente.py               # Recolección, envío, bandeja del sistema y modo sin interfaz
+│   ├── smi_agente/             # Fuentes de servicios (sistema, Docker, Kubernetes, HTTP) y acciones
+│   ├── kubernetes/             # Permisos mínimos (RBAC) para informar de un clúster
+│   ├── test/                   # Pruebas del agente (sin Docker ni Kubernetes reales)
 │   ├── agente.spec             # Especificación para empaquetado con PyInstaller
 │   ├── requirements.txt        # Dependencias del agente
 │   └── README.md               # Instalación, systemd y arranque automático
@@ -284,7 +288,8 @@ La plataforma funciona bajo un modelo multi-inquilino. Para inicializar una nuev
 - En el **Panel principal**, visualiza métricas consolidadas en tiempo real: evolución de CPU, uso de memoria RAM (%), gráficas de latencia, desglose de particiones de disco y el estado de los servicios vigilados (primero los que fallan), de toda la infraestructura o de un servidor concreto, para los últimos 15 minutos, 1 hora, 24 horas o 7 días.
 - La interfaz usa un estilo de consola oscuro por defecto, con un tema claro equivalente que se cambia desde la barra lateral.
 - En **Servidores**, el botón del documento genera un informe PDF con las medias de las últimas 24 horas y un diagnóstico basado en los umbrales del servidor.
-- En **Servidores**, el botón de la lista abre los servicios que ha informado el agente de ese servidor, con buscador y filtros por estado. Los administradores marcan ahí los que se vigilan (hasta 100 por servidor); los técnicos pueden consultarlos.
+- En **Servidores**, el botón de la lista abre los servicios que ha informado el agente de ese servidor, en pestañas por origen (Sistema, Docker, Kubernetes, HTTP), con buscador y filtros por estado. Los administradores marcan ahí los que se vigilan (hasta 100 por servidor) y crean las comprobaciones HTTP (hasta 20); los técnicos pueden consultarlos.
+- En **Servicios** se ven todos los vigilados con su detalle (réplicas, reinicios, código y latencia HTTP), filtrables por origen, estado y servidor. Si el agente lo permite, los administradores pueden reiniciarlos, pararlos o arrancarlos (con confirmación) y consultar el historial de acciones.
 - En **Alertas** se listan las incidencias pendientes y resueltas, con el servidor que las generó y su tipo (umbral o servicio).
 
 ### 7.5 Configuración de Alertas y Notificaciones
@@ -331,10 +336,10 @@ La configuración se define en un archivo `.env` en la raíz del repositorio (lo
 El proyecto incluye pruebas automatizadas con **Pytest** que atacan la API real (FastAPI `TestClient` sobre SQLite en memoria, sin necesidad de PostgreSQL) y pruebas de rendimiento con **Locust**:
 
 - `test/integridad/`: aislamiento multi-tenant (una empresa no puede leer ni modificar recursos de otra).
-- `test/logica/`: motor de alertas (valores límite, RAM en %, varias métricas a la vez, debouncing por categoría), servicios vigilados (alertas al fallar, detenerse o desaparecer, reinicios en bucle, permisos y aislamiento), series agregadas, retención de datos, estado Online/Offline y regeneración de tokens.
+- `test/logica/`: motor de alertas (valores límite, RAM en %, varias métricas a la vez, debouncing por categoría), servicios vigilados (orígenes, estado degradado, alertas al fallar, detenerse o desaparecer, reinicios en bucle, compatibilidad con agentes antiguos, permisos y aislamiento), comprobaciones HTTP, acciones remotas (permisos, entrega única, caducidad, resultado solo del propio agente), series agregadas, retención de datos, estado Online/Offline y regeneración de tokens.
 - `test/seguridad/`: hash de contraseñas y tokens, roles (RBAC), validación de entradas, datos que no deben exponerse, configuración obligatoria de secretos, límite de intentos de login, cambio y recuperación de contraseña y cifrado del SMTP.
 
-En cada `push` y *pull request*, GitHub Actions (`.github/workflows/ci.yml`) ejecuta las pruebas del backend con Python 3.12 y comprueba el frontend con ESLint, TypeScript y la compilación de producción.
+En cada `push` y *pull request*, GitHub Actions (`.github/workflows/ci.yml`) ejecuta las pruebas del backend y las del agente (lectura de Docker y Kubernetes con datos de ejemplo, comprobaciones HTTP y acciones) con Python 3.12, y comprueba el frontend con ESLint, TypeScript y la compilación de producción.
 
 ```bash
 cd backend

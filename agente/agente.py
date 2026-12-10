@@ -16,6 +16,7 @@ psutil y requests.
 import argparse
 import os
 import platform
+import queue
 import re
 import signal
 import stat
@@ -30,7 +31,7 @@ from urllib.parse import urlsplit, urlunsplit
 import psutil
 import requests
 
-from smi_agente import cluster, comprobaciones, contenedores, sistema
+from smi_agente import acciones, cluster, comprobaciones, contenedores, sistema
 from smi_agente.comun import FuenteParada, NoInstalado, ServiciosNoDisponibles
 
 NOMBRE = "SMI Agente"
@@ -207,6 +208,11 @@ def url_servicios(url_metricas: str) -> str | None:
     return urlunsplit((partes.scheme, partes.netloc, ruta, partes.query, ""))
 
 
+def url_resultado_accion(url_metricas: str, accion_id: int) -> str | None:
+    base = url_servicios(url_metricas)
+    return f"{base}acciones/{accion_id}/resultado" if base else None
+
+
 def mensaje_de_error(respuesta: requests.Response) -> str:
     """Extrae el motivo legible de una respuesta de error de FastAPI."""
     try:
@@ -233,7 +239,8 @@ class Agente:
     """Recoge y envía las métricas. `registrar` recibe cada mensaje para mostrarlo."""
 
     def __init__(self, url: str, token: str, registrar=print, enviar_servicios: bool = True, docker: bool = True,
-                 kubernetes: bool = False, kube_contexto: str | None = None, kube_sistema: bool = False):
+                 kubernetes: bool = False, kube_contexto: str | None = None, kube_sistema: bool = False,
+                 permitir_acciones: bool = False):
         self._credenciales = (normalizar_url(url), (token or "").strip())
         self.registrar = registrar
         self.enviar_servicios = enviar_servicios
@@ -242,6 +249,12 @@ class Agente:
         self.kubernetes = kubernetes
         self.kube_contexto = kube_contexto or None
         self.kube_sistema = kube_sistema
+        # Acciones remotas (reiniciar, parar, arrancar): desactivadas salvo que se pidan expresamente
+        self.permitir_acciones = permitir_acciones
+        self._unidad_propia = acciones.unidad_propia()
+        self._ordenes: queue.Queue = queue.Queue()
+        self._ordenes_vistas: deque[int] = deque(maxlen=500)
+        self._hilo_acciones: threading.Thread | None = None
         self._proximo_informe_servicios = 0.0
         self._avisos: dict[str, str | None] = {}  # Último aviso por fuente, para no repetirlo cada minuto
         self._pausas: dict[str, float] = {}  # Fuentes que no existen en este equipo: hasta cuándo no probar
@@ -272,21 +285,22 @@ class Agente:
         self._backend_con_origenes = None
         self.comprobaciones = []
 
-    def _post(self, url: str, cuerpo: dict, token: str) -> requests.Response:
+    def _post(self, url: str, cuerpo: dict, token: str, sesion: requests.Session | None = None) -> requests.Response:
         """POST al backend sin seguir redirecciones: requests convierte un POST redirigido
         (301/302) en GET y se perdería el envío.
 
         El servidor cierra las conexiones inactivas a los pocos segundos (uvicorn, a los 5) y el
         agente envía justo cada 5: a veces reutiliza una conexión que se está cerrando y falla
         sin que la petición llegue. En ese caso se repite una vez con una conexión nueva."""
+        sesion = sesion or self.sesion
         argumentos = {"json": cuerpo, "headers": {"x-server-token": token},
                       "timeout": TIMEOUT_PETICION, "allow_redirects": False}
         try:
-            return self.sesion.post(url, **argumentos)
+            return sesion.post(url, **argumentos)
         except requests.ConnectionError as error:
             if isinstance(error, requests.Timeout):  # Tiempo agotado al conectar: repetir no ayuda
                 raise
-            return self.sesion.post(url, **argumentos)
+            return sesion.post(url, **argumentos)
 
     def _enviar(self, lectura: dict, con_tiempo: bool) -> tuple[str, str]:
         url, token = self._credenciales
@@ -304,6 +318,7 @@ class Agente:
             return DESCARTAR, f"petición no válida: {error}"
 
         if respuesta.status_code == 201:
+            self._recibir_ordenes(respuesta)
             return ENVIADA, ""
         if respuesta.is_redirect:
             return DESCARTAR, f"la URL redirige a {respuesta.headers.get('location')}: configura esa dirección"
@@ -404,6 +419,11 @@ class Agente:
             return
 
         servicios, origenes = self.leer_servicios()
+        if self.permitir_acciones:
+            for servicio in servicios:
+                disponibles = acciones.anunciables(servicio, self._unidad_propia)
+                if disponibles:
+                    servicio["acciones"] = disponibles
         self.servicios_actuales = {(s["origen"], s["nombre"]): s for s in servicios}
         # Las claves que empiezan por "_" son de uso interno (p. ej. ids de contenedores)
         cuerpo = {
@@ -455,6 +475,72 @@ class Agente:
                 self.registrar(f"SERVICIOS | {len(nuevas)} comprobaciones HTTP recibidas del panel")
             self.comprobaciones = nuevas
             self._proximo_informe_servicios = 0.0  # Para ver su resultado sin esperar un minuto
+
+    # ----------------------------------------------------------------------------------
+    # Acciones remotas: llegan en la respuesta del envío de métricas y se ejecutan en un
+    # hilo aparte, para que parar un servicio lento no retrase las métricas
+    # ----------------------------------------------------------------------------------
+    def _recibir_ordenes(self, respuesta: requests.Response):
+        try:
+            ordenes = respuesta.json().get("ordenes") or []
+        except (ValueError, AttributeError):
+            return
+        if not isinstance(ordenes, list):
+            return
+        for orden in ordenes[:10]:
+            if isinstance(orden, dict) and isinstance(orden.get("id"), int) and orden["id"] not in self._ordenes_vistas:
+                self._ordenes_vistas.append(orden["id"])
+                self._ordenes.put(orden)
+        if not self._ordenes.empty() and not (self._hilo_acciones and self._hilo_acciones.is_alive()):
+            self._hilo_acciones = threading.Thread(target=self._atender_ordenes, name="acciones", daemon=True)
+            self._hilo_acciones.start()
+
+    def _atender_ordenes(self):
+        with requests.Session() as sesion:
+            sesion.headers["User-Agent"] = self.sesion.headers["User-Agent"]
+            while True:
+                try:
+                    orden = self._ordenes.get(timeout=30)
+                except queue.Empty:
+                    return
+                try:
+                    self.ejecutar_orden(orden, sesion)
+                except Exception as error:  # Un fallo inesperado no debe matar el hilo
+                    self.registrar(f"ACCIÓN | error inesperado: {type(error).__name__}: {error}")
+
+    def ejecutar_orden(self, orden: dict, sesion: requests.Session | None = None):
+        origen, nombre, accion = orden.get("origen"), orden.get("nombre"), orden.get("accion")
+        etiqueta = f"{accion} {nombre if origen == 'sistema' else f'[{origen}] {nombre}'}"
+        servicio = self.servicios_actuales.get((origen, nombre))
+        if not self.permitir_acciones:
+            estado, mensaje = "fallida", "las acciones remotas están desactivadas en este agente"
+        elif not servicio:
+            estado, mensaje = "fallida", "el servicio no aparece en la última lista del agente"
+        elif accion not in servicio.get("acciones", []):
+            estado, mensaje = "fallida", "el agente no permite esa acción sobre este servicio"
+        else:
+            self.registrar(f"ACCIÓN | {etiqueta}: ejecutando...")
+            try:
+                estado, mensaje = "completada", acciones.ejecutar_accion(servicio, accion, self.kube_contexto)
+            except acciones.AccionFallida as error:
+                estado, mensaje = "fallida", str(error)
+        self.registrar(f"ACCIÓN | {etiqueta}: {estado} | {mensaje}")
+        self._proximo_informe_servicios = 0.0  # El panel verá el estado nuevo en el próximo ciclo
+
+        url_metricas, token = self._credenciales
+        url = url_resultado_accion(url_metricas, orden["id"])
+        if not url:
+            return
+        for intento in range(3):
+            try:
+                respuesta = self._post(url, {"estado": estado, "resultado": mensaje}, token, sesion)
+            except requests.RequestException:
+                time.sleep(5 * (intento + 1))
+                continue
+            if respuesta.status_code != 200:
+                self.registrar(f"ACCIÓN | el backend no aceptó el resultado: {mensaje_de_error(respuesta)}")
+            return
+        self.registrar("ACCIÓN | no se pudo enviar el resultado al backend")
 
     def bucle(self, parar: threading.Event, pausado: threading.Event | None = None):
         """Ejecuta ciclos cada INTERVALO_SEGUNDOS hasta que se active `parar`."""
@@ -531,6 +617,13 @@ def configurar_arranque(activar: bool):
 # Modo sin interfaz
 # --------------------------------------------------------------------------------------
 
+def aviso_acciones() -> str:
+    texto = "Acciones remotas ACTIVADAS: los administradores pueden reiniciar, parar y arrancar los servicios vigilados."
+    if not ES_WINDOWS and hasattr(os, "geteuid") and os.geteuid() != 0:
+        texto += " Sin root solo funcionarán las de Docker y Kubernetes (systemd necesita root)."
+    return texto
+
+
 def _credenciales_guardadas() -> tuple[str, str]:
     """Lee la configuración guardada por el modo con interfaz, si PyQt6 está instalado."""
     try:
@@ -562,6 +655,7 @@ def ejecutar_sin_interfaz(argumentos) -> int:
         kubernetes=argumentos.kubernetes or activada("SMI_KUBERNETES"),
         kube_contexto=argumentos.kube_contexto or os.environ.get("SMI_KUBE_CONTEXTO"),
         kube_sistema=argumentos.kube_incluir_sistema,
+        permitir_acciones=argumentos.permitir_acciones or activada("SMI_PERMITIR_ACCIONES"),
     )
     parar = threading.Event()
     # systemd detiene los servicios con SIGTERM; Ctrl+C envía SIGINT
@@ -569,6 +663,8 @@ def ejecutar_sin_interfaz(argumentos) -> int:
         signal.signal(senal, lambda *_: parar.set())
 
     registrar(f"{NOMBRE} sin interfaz. Enviando a {normalizar_url(url)} cada {INTERVALO_SEGUNDOS} s.")
+    if agente.permitir_acciones:
+        registrar(aviso_acciones())
     agente.bucle(parar)
     registrar("Agente detenido.")
     return 0
@@ -697,6 +793,7 @@ def ejecutar_con_interfaz() -> int:
                 str(self.ajustes.value("token", "") or ""),
                 enviar_servicios=self.ajustes.value("enviar_servicios", True, type=bool),
                 docker=self.ajustes.value("enviar_docker", True, type=bool),
+                permitir_acciones=self.ajustes.value("permitir_acciones", False, type=bool),
             )
             self.hilo = HiloRecolector(self.agente)
             self.recolectando = False
@@ -734,6 +831,8 @@ def ejecutar_con_interfaz() -> int:
             accion("Enviar la lista de servicios", self.cambiar_enviar_servicios, True,
                    self.agente.enviar_servicios)
             accion("Incluir los contenedores de Docker", self.cambiar_docker, True, self.agente.docker)
+            self.accion_acciones = accion("Permitir acciones desde el panel (reiniciar, parar, arrancar)",
+                                          self.cambiar_permitir_acciones, True, self.agente.permitir_acciones)
             self.menu.addSeparator()
             accion("✖ Salir", self.salir)
 
@@ -793,6 +892,23 @@ def ejecutar_con_interfaz() -> int:
             self.agente.docker = activo
             self.agente._proximo_informe_servicios = 0.0
 
+        def cambiar_permitir_acciones(self, activo: bool):
+            if activo:
+                respuesta = QMessageBox.question(
+                    None, NOMBRE,
+                    "Los administradores de tu empresa podrán reiniciar, parar y arrancar desde el panel los "
+                    "servicios vigilados de este equipo. Cada acción queda registrada.\n\n¿Activar las acciones remotas?",
+                )
+                if respuesta != QMessageBox.StandardButton.Yes:
+                    self.accion_acciones.blockSignals(True)
+                    self.accion_acciones.setChecked(False)
+                    self.accion_acciones.blockSignals(False)
+                    return
+            self.ajustes.setValue("permitir_acciones", activo)
+            self.agente.permitir_acciones = activo
+            self.agente._proximo_informe_servicios = 0.0
+            self.hilo.nuevo_mensaje.emit(aviso_acciones() if activo else "Acciones remotas desactivadas.")
+
         def cambiar_auto_iniciar(self, activo: bool):
             self.ajustes.setValue("auto_iniciar", activo)
 
@@ -833,6 +949,9 @@ def main() -> int:
                         help="contexto del kubeconfig que se usa (o variable SMI_KUBE_CONTEXTO)")
     parser.add_argument("--kube-incluir-sistema", action="store_true",
                         help="incluye los espacios kube-system, kube-public y kube-node-lease")
+    parser.add_argument("--permitir-acciones", action="store_true",
+                        help="permite reiniciar, parar y arrancar servicios vigilados desde el panel "
+                             "(o variable SMI_PERMITIR_ACCIONES=1). Desactivado por defecto")
     argumentos = parser.parse_args()
 
     if argumentos.sin_interfaz:

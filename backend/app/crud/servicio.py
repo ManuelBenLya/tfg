@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.tiempo import a_utc, a_utc_sin_zona, ahora_utc
 from app.crud.servidor import query_servidores_visibles
-from app.models.models import Alerta, ServicioVigilado, Servidor, Usuario
+from app.models.models import AccionServicio, Alerta, ServicioVigilado, Servidor, Usuario
 from app.schemas.servicio import ServicioRef, ServicioReportado
 
 ESTADOS_PROBLEMA = {"fallido", "degradado", "detenido", "no_encontrado"}
@@ -23,6 +23,8 @@ ESTADOS_TRANSICION = {"iniciando", "deteniendo", "recargando", "pausado"}
 
 # Un servicio que se reinicia en bucle no debe generar una alerta por minuto
 VENTANA_DEBOUNCE = timedelta(minutes=15)
+# Si un administrador lo ha parado desde el panel hace poco, que esté parado no es una alerta
+VENTANA_PARADA_INTENCIONADA = timedelta(minutes=10)
 
 PREFIJO_ALERTA = "Servicio vigilado"
 DESCRIPCION_ESTADO = {
@@ -95,6 +97,21 @@ def _empeora(estado: str, anterior: Optional[str]) -> bool:
     return anterior not in ESTADOS_PROBLEMA or (anterior == "degradado" and estado in ESTADOS_GRAVES)
 
 
+def _parados_desde_el_panel(db: Session, servidor_id, ahora) -> set[Clave]:
+    """Servicios cuya última acción completada en los últimos minutos fue "parar"."""
+    acciones = (
+        db.query(AccionServicio.origen, AccionServicio.nombre, AccionServicio.accion)
+        .filter(
+            AccionServicio.servidor_id == servidor_id,
+            AccionServicio.estado == "completada",
+            AccionServicio.terminada >= ahora - VENTANA_PARADA_INTENCIONADA,
+        )
+        .order_by(AccionServicio.terminada, AccionServicio.id)
+    )
+    ultima = {clave(origen, nombre): accion for origen, nombre, accion in acciones}
+    return {servicio for servicio, accion in ultima.items() if accion == "parar"}
+
+
 def _foto(servidor: Servidor) -> dict[Clave, dict]:
     return {clave(s.get("origen"), s["nombre"]): s for s in (servidor.servicios_json or [])}
 
@@ -114,6 +131,7 @@ def registrar_informe(
     servidor.servicios_actualizado = ahora
 
     alertas = []
+    parados = _parados_desde_el_panel(db, servidor.id, ahora)
     for vigilado in servidor.servicios_vigilados:
         if vigilado.origen not in origenes:
             continue  # Sin datos de ese origen en este informe: se mantiene el último estado
@@ -132,7 +150,9 @@ def registrar_informe(
         anterior = vigilado.estado
         if estado != anterior:
             vigilado.cambio_estado = ahora
-            if _empeora(estado, anterior) and not _alerta_reciente(db, servidor.id, vigilado.origen, vigilado.nombre, estado):
+            intencionado = estado in ("detenido", "fallido") and clave(vigilado.origen, vigilado.nombre) in parados
+            if (_empeora(estado, anterior) and not intencionado
+                    and not _alerta_reciente(db, servidor.id, vigilado.origen, vigilado.nombre, estado)):
                 alertas.append(Alerta(
                     servidor_id=servidor.id,
                     mensaje=mensaje_alerta(vigilado.origen, vigilado.nombre, estado, anterior),
@@ -147,7 +167,9 @@ def registrar_informe(
     return [alerta.mensaje for alerta in alertas]
 
 
-def _respuesta_vigilado(vigilado: ServicioVigilado) -> dict:
+def _respuesta_vigilado(vigilado: ServicioVigilado, foto: Optional[dict[Clave, dict]] = None) -> dict:
+    foto = _foto(vigilado.servidor) if foto is None else foto
+    informado = foto.get(clave(vigilado.origen, vigilado.nombre)) or {}
     return {
         "id": vigilado.id,
         "servidor_id": vigilado.servidor_id,
@@ -158,6 +180,7 @@ def _respuesta_vigilado(vigilado: ServicioVigilado) -> dict:
         "estado": vigilado.estado,
         "arranque": vigilado.arranque,
         "detalle": vigilado.detalle,
+        "acciones": informado.get("acciones") or [],
         "actualizado": vigilado.actualizado,
         "cambio_estado": vigilado.cambio_estado,
     }
@@ -167,6 +190,7 @@ def servicios_de_servidor(servidor: Servidor) -> dict:
     """Lista completa del último informe (marcando los vigilados) y los vigilados con su estado."""
     vigilados = _ordenar(list(servidor.servicios_vigilados))
     claves_vigiladas = {clave(v.origen, v.nombre) for v in vigilados}
+    foto = _foto(servidor)
     disponibles = [
         {**servicio, "origen": servicio.get("origen") or "sistema",
          "vigilado": clave(servicio.get("origen"), servicio["nombre"]) in claves_vigiladas}
@@ -175,7 +199,7 @@ def servicios_de_servidor(servidor: Servidor) -> dict:
     return {
         "actualizado": servidor.servicios_actualizado,
         "disponibles": disponibles,
-        "vigilados": [_respuesta_vigilado(v) for v in vigilados],
+        "vigilados": [_respuesta_vigilado(v, foto) for v in vigilados],
     }
 
 
@@ -232,4 +256,10 @@ def vigilados_visibles(db: Session, usuario: Usuario, servidor_id=None) -> list[
     consulta = db.query(ServicioVigilado).filter(ServicioVigilado.servidor_id.in_(servidores))
     if servidor_id is not None:
         consulta = consulta.filter(ServicioVigilado.servidor_id == servidor_id)
-    return [_respuesta_vigilado(v) for v in _ordenar(consulta.all())]
+    fotos: dict = {}
+    respuestas = []
+    for vigilado in _ordenar(consulta.all()):
+        if vigilado.servidor_id not in fotos:
+            fotos[vigilado.servidor_id] = _foto(vigilado.servidor)
+        respuestas.append(_respuesta_vigilado(vigilado, fotos[vigilado.servidor_id]))
+    return respuestas

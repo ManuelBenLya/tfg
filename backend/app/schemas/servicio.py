@@ -107,6 +107,8 @@ class ServicioVigiladoResponse(BaseModel):
     descripcion: Optional[str] = None
     estado: Optional[EstadoServicio] = None
     detalle: Optional[dict] = None
+    # Acciones que el agente admite ahora mismo sobre este servicio (según su último informe)
+    acciones: list[Accion] = Field(default_factory=list)
     arranque: Optional[Arranque] = None
     actualizado: Optional[FechaUTC] = None
     cambio_estado: Optional[FechaUTC] = None
@@ -206,3 +208,42 @@ class ComprobacionAgente(BaseModel):
     latencia_max_ms: Optional[int] = None
 
     model_config = {"from_attributes": True}
+
+
+# -------------------------------------------------------------------
+# Acciones remotas (reiniciar, parar, arrancar)
+# -------------------------------------------------------------------
+EstadoAccion = Literal["pendiente", "enviada", "completada", "fallida", "caducada"]
+
+
+class AccionCrear(BaseModel):
+    origen: Origen
+    nombre: str = Field(min_length=1, max_length=255)
+    accion: Accion
+
+
+class AccionResponse(BaseModel):
+    id: int
+    servidor_id: UUID
+    servidor_nombre: str
+    origen: Origen
+    nombre: str
+    accion: Accion
+    estado: EstadoAccion
+    resultado: Optional[str] = None
+    usuario_email: Optional[str] = None
+    creada: FechaUTC
+    enviada: Optional[FechaUTC] = None
+    terminada: Optional[FechaUTC] = None
+
+
+class ResultadoAccion(BaseModel):
+    estado: Literal["completada", "fallida"]
+    resultado: Optional[str] = None
+
+    @field_validator("resultado", mode="before")
+    @classmethod
+    def recortar(cls, valor):
+        if isinstance(valor, str):
+            return valor.strip()[:500] or None
+        return valor

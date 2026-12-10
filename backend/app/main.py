@@ -24,7 +24,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="API de Monitorización de Infraestructura (SMI)",
     description="Backend centralizado para la gestión de servidores y métricas de hardware.",
-    version="1.2.0",
+    version="1.3.0",
     lifespan=lifespan,
 )
 

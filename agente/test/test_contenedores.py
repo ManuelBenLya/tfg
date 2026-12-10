@@ -101,3 +101,17 @@ def test_sin_contenedores_no_llama_a_inspect(monkeypatch):
     monkeypatch.setattr(contenedores, "ejecutar", lambda comando, **_: llamadas.append(comando) or "")
     assert contenedores.leer() == []
     assert len(llamadas) == 1 and llamadas[0][:2] == ["docker", "ps"]
+
+
+def test_un_contenedor_parado_no_arrastra_el_ultimo_healthcheck():
+    servicio = contenedores.interpretar([contenedor("web", "exited", 0, salud="unhealthy")])[0]
+    assert servicio["estado"] == "detenido" and "salud" not in servicio["detalle"]
+
+
+def test_errores_sin_las_lineas_de_ayuda():
+    from smi_agente.comun import resumen_error
+    texto = ("Failed to start man-db.service: Access denied as the requested operation requires interactive authentication.\n"
+             "See system logs and 'systemctl status man-db.service' for details.\n")
+    assert resumen_error(texto).startswith("Failed to start man-db.service: Access denied")
+    assert "See system logs" not in resumen_error(texto)
+    assert resumen_error("See system logs") == "See system logs"

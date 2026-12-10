@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Activity, Bell, LayoutDashboard, LogOut, Server, SlidersHorizontal, Users } from 'lucide-react';
+import { Activity, Bell, Boxes, LayoutDashboard, LogOut, Server, SlidersHorizontal, Users } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 import ThemeToggle from './ThemeToggle';
@@ -19,6 +19,7 @@ interface Enlace {
 const ENLACES: Enlace[] = [
   { href: '/dashboard', texto: 'Panel principal', icono: LayoutDashboard },
   { href: '/servers', texto: 'Servidores', icono: Server },
+  { href: '/servicios', texto: 'Servicios', icono: Boxes },
   { href: '/alerts', texto: 'Alertas', icono: Bell },
   // "Mi equipo" solo es visible para administradores
   { href: '/equipo', texto: 'Mi equipo', icono: Users, soloAdmin: true },
@@ -40,7 +41,7 @@ export default function Sidebar({ alertasPendientes = 0 }: { alertasPendientes?:
       <div className="flex items-center gap-2.5 px-2">
         <Activity size={20} className="text-main" aria-hidden="true" />
         <span className="font-mono text-lg font-bold tracking-[0.06em] text-title">{NOMBRE_PRODUCTO}</span>
-        <span className="rounded-sm border border-border px-1.5 py-0.5 font-mono text-[10px] text-light">v1.2</span>
+        <span className="rounded-sm border border-border px-1.5 py-0.5 font-mono text-[10px] text-light">v1.3</span>
       </div>
 
       <nav className="flex flex-row flex-wrap gap-0.5 md:flex-col" aria-label="Secciones">

@@ -1,16 +1,17 @@
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.api.metricas import verificar_token_servidor
+from app.crud import accion as crud_accion
 from app.crud import servicio as crud_servicio
 from app.crud.servidor import ids_servidores_visibles
 from app.db.database import get_db
 from app.models.models import Servidor, Usuario
-from app.schemas.servicio import ComprobacionAgente, InformeServicios, ServicioVigiladoResponse
+from app.schemas.servicio import AccionResponse, ComprobacionAgente, InformeServicios, ResultadoAccion, ServicioVigiladoResponse
 from app.services.alertas_servicios import notificar_alertas_servicios_bg
 
 router = APIRouter(tags=["Servicios"])
@@ -45,3 +46,27 @@ def listar_vigilados(
     if servidor_id is not None and servidor_id not in ids_servidores_visibles(db, current_user):
         raise HTTPException(status_code=404, detail="Servidor no encontrado.")
     return crud_servicio.vigilados_visibles(db, current_user, servidor_id)
+
+
+@router.get("/acciones", response_model=list[AccionResponse])
+def listar_acciones(
+    servidor_id: Optional[UUID] = None,
+    limite: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Historial de acciones (reiniciar, parar, arrancar) de los servidores visibles, o de uno."""
+    if servidor_id is not None and servidor_id not in ids_servidores_visibles(db, current_user):
+        raise HTTPException(status_code=404, detail="Servidor no encontrado.")
+    return crud_accion.listar(db, current_user, servidor_id, limite)
+
+
+@router.post("/acciones/{accion_id}/resultado", response_model=AccionResponse)
+def registrar_resultado_accion(
+    accion_id: int,
+    datos: ResultadoAccion,
+    servidor: Servidor = Depends(verificar_token_servidor),
+    db: Session = Depends(get_db),
+):
+    """El agente informa de cómo ha ido una acción. Solo se acepta del agente del propio servidor."""
+    return crud_accion.respuesta(crud_accion.registrar_resultado(db, servidor, accion_id, datos))

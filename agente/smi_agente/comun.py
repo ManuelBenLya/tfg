@@ -43,11 +43,17 @@ def ejecutar(comando: list[str], timeout: float = 20, entorno_extra: dict | None
     except (OSError, subprocess.SubprocessError) as error:
         raise ServiciosNoDisponibles(f"no se pudo ejecutar {comando[0]} ({error})") from error
     if resultado.returncode not in codigos_validos:
-        raise ServiciosNoDisponibles(ultima_linea(resultado.stderr or resultado.stdout)
+        raise ServiciosNoDisponibles(resumen_error(resultado.stderr or resultado.stdout)
                                      or f"{comando[0]} terminó con el código {resultado.returncode}")
     return resultado.stdout
 
 
-def ultima_linea(texto: str | None, limite: int = 300) -> str:
+# Líneas de ayuda que añaden systemctl y docker tras el error y no aportan nada en el panel
+_AYUDAS = ("See system logs", "See 'systemctl", "Run '", "See '")
+
+
+def resumen_error(texto: str | None, limite: int = 300) -> str:
+    """El motivo de un error en una línea: sin las sugerencias genéricas del comando."""
     lineas = [linea.strip() for linea in (texto or "").splitlines() if linea.strip()]
-    return lineas[-1][:limite] if lineas else ""
+    utiles = [linea for linea in lineas if not linea.startswith(_AYUDAS)] or lineas
+    return " · ".join(utiles)[:limite]

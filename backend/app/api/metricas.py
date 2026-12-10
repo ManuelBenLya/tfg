@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, aliased
 from app.api.deps import get_current_user
 from app.api.servidores import get_servidor_permitido
 from app.core.tiempo import a_utc, a_utc_sin_zona, ahora_utc
+from app.crud import accion as crud_accion
 from app.crud import metrica as crud_metrica
 from app.crud.servidor import hash_token, ids_servidores_visibles
 from app.db.database import get_db
@@ -78,7 +79,8 @@ def registrar_metrica(
     if es_reciente:
         background_tasks.add_task(evaluar_umbrales_y_alertar_bg, metrica.model_dump(), servidor.id)
 
-    return {"status": "ok"}
+    # Las acciones pedidas desde el panel viajan en esta respuesta: el agente no escucha conexiones
+    return {"status": "ok", "ordenes": crud_accion.ordenes_para_agente(db, servidor)}
 
 
 @router.get("/serie", response_model=SerieMetricas)

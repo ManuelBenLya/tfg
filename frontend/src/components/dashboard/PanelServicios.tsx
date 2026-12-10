@@ -33,7 +33,15 @@ export default function PanelServicios({ servicios, conServidor, esAdmin, ahora 
   );
 
   return (
-    <Panel titulo="Servicios vigilados" extra={resumen}>
+    <Panel
+      titulo="Servicios vigilados"
+      extra={
+        <span className="flex items-center gap-3">
+          {resumen}
+          <Link href="/servicios" className="font-mono text-xs text-main hover:underline">Gestionar →</Link>
+        </span>
+      }
+    >
       {servicios === undefined ? (
         <SinDatos alto="h-24">Cargando servicios...</SinDatos>
       ) : lista.length === 0 ? (

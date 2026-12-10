@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
+from app.crud import accion as crud_accion
 from app.crud import comprobacion as crud_comprobacion
 from app.crud import servicio as crud_servicio
 from app.crud import servidor as crud_servidor
@@ -22,7 +23,9 @@ from app.schemas.servidor import (
     TokenRegeneradoResponse,
     UmbralesUpdate,
 )
-from app.schemas.servicio import ComprobacionCrear, ComprobacionResponse, ServiciosServidorResponse, VigiladosUpdate
+from app.schemas.servicio import (
+    AccionCrear, AccionResponse, ComprobacionCrear, ComprobacionResponse, ServiciosServidorResponse, VigiladosUpdate,
+)
 from app.services.pdf_generator import crear_reporte_pdf
 
 
@@ -275,3 +278,20 @@ def eliminar_servidor(
     db.delete(servidor)
     db.commit()
     return {"mensaje": "Servidor y todas sus métricas eliminados correctamente."}
+
+
+# -------------------------------------------------------------------
+# ACCIONES REMOTAS
+# -------------------------------------------------------------------
+@router.post("/{servidor_id}/acciones", response_model=AccionResponse, status_code=status.HTTP_201_CREATED)
+def pedir_accion(
+    datos: AccionCrear,
+    db: Session = Depends(get_db),
+    servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+):
+    """
+    Pide reiniciar, parar o arrancar un servicio vigilado (solo administradores). El agente la
+    recoge en su siguiente envío de métricas; el resultado se consulta en /api/servicios/acciones.
+    """
+    return crud_accion.respuesta(crud_accion.crear(db, servidor, current_user, datos))

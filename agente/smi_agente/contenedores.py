@@ -88,7 +88,9 @@ def interpretar(inspeccion: list[dict]) -> list[dict]:
             "total": len(contenedores),
             "reinicios": sum(int(c.get("RestartCount") or 0) for c in contenedores),
         }
-        salud = sorted({((c.get("State") or {}).get("Health") or {}).get("Status") for c in contenedores} - {None})
+        # Un contenedor parado conserva el último resultado del healthcheck: solo cuenta si está en marcha
+        salud = sorted({((c.get("State") or {}).get("Health") or {}).get("Status") for c in contenedores
+                        if (c.get("State") or {}).get("Status") == "running"} - {None})
         if salud:
             detalle["salud"] = ", ".join(salud)
         if estado in ("fallido", "detenido"):

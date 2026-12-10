@@ -269,14 +269,16 @@ function FormComprobacion({ inicial, onGuardar, onCancelar }: {
   );
 }
 
+type CargaComprobaciones = ReturnType<typeof useCarga<ComprobacionHttp[]>>;
+
 /** Comprobaciones HTTP del servidor: se guardan al momento (no dependen del botón Guardar). */
-function SeccionHttp({ servidorId, editable, vigilados, onCambio }: {
+function SeccionHttp({ servidorId, editable, vigilados, comprobaciones, onCambio }: {
   servidorId: string;
   editable: boolean;
   vigilados: ServicioVigilado[];
+  comprobaciones: CargaComprobaciones;
   onCambio: () => void;
 }) {
-  const comprobaciones = useCarga(() => getComprobaciones(servidorId), `comprobaciones|${servidorId}`);
   const [editando, setEditando] = useState<ComprobacionHttp | 'nueva' | null>(null);
   const [confirmarBorrado, setConfirmarBorrado] = useState<number | null>(null);
   const [error, setError] = useState('');
@@ -394,6 +396,9 @@ function Contenido({ servidorId, datos, editable, onClose, onGuardado, ahora }: 
   const [error, setError] = useState('');
 
   const vigiladosHttp = datos.vigilados.filter((v) => v.origen === 'http');
+  // Se cargan aquí para que el contador de la pestaña refleje las que se crean o borran
+  const comprobaciones = useCarga(() => getComprobaciones(servidorId), `comprobaciones|${servidorId}`);
+  const totalHttp = comprobaciones.datos?.length ?? vigiladosHttp.length;
   const pestanas = ORDEN_ORIGENES.filter((o) =>
     o === 'http' ? editable || vigiladosHttp.length > 0 : filas.some((f) => f.origen === o),
   );
@@ -406,7 +411,7 @@ function Contenido({ servidorId, datos, editable, onClose, onGuardado, ahora }: 
   const contar = (origen: Origen) => {
     const vigiladosOrigen = datos.vigilados.filter((v) => v.origen === origen);
     return {
-      total: origen === 'http' ? vigiladosOrigen.length : filas.filter((f) => f.origen === origen).length,
+      total: origen === 'http' ? totalHttp : filas.filter((f) => f.origen === origen).length,
       problemas: vigiladosOrigen.filter((v) => v.estado && ESTADOS_PROBLEMA.includes(v.estado)).length,
     };
   };
@@ -457,7 +462,13 @@ function Contenido({ servidorId, datos, editable, onClose, onGuardado, ahora }: 
       <Pestanas pestanas={pestanas} activa={pestana} onChange={setPestana} contar={contar} />
 
       {pestana === 'http' ? (
-        <SeccionHttp servidorId={servidorId} editable={editable} vigilados={vigiladosHttp} onCambio={onGuardado} />
+        <SeccionHttp
+          servidorId={servidorId}
+          editable={editable}
+          vigilados={vigiladosHttp}
+          comprobaciones={comprobaciones}
+          onCambio={onGuardado}
+        />
       ) : (
         <ListaServicios
           key={pestana}
@@ -474,7 +485,7 @@ function Contenido({ servidorId, datos, editable, onClose, onGuardado, ahora }: 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <span className={`font-mono text-xs ${lleno ? 'text-warn' : 'text-light'}`}>
             {elegidos.size} vigilados{lleno && ` · máximo ${MAX_VIGILADOS}`}
-            {vigiladosHttp.length > 0 && ` + ${vigiladosHttp.length} HTTP`}
+            {totalHttp > 0 && ` + ${totalHttp} HTTP`}
           </span>
           <div className="flex gap-2.5">
             <button onClick={onClose} className="btn-secundario">{cambiado ? 'Cancelar' : 'Cerrar'}</button>

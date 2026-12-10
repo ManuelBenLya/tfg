@@ -1,5 +1,7 @@
 import api from './api';
-import type { ComprobacionHttp, DatosComprobacion, ServiciosServidor, ServicioRef, ServicioVigilado } from './tipos';
+import type {
+  AccionRegistro, AccionServicio, ComprobacionHttp, DatosComprobacion, ServiciosServidor, ServicioRef, ServicioVigilado,
+} from './tipos';
 
 /** Último informe de servicios del agente (para elegir cuáles vigilar) y los vigilados. */
 export const getServiciosServidor = async (servidorId: string): Promise<ServiciosServidor> => {
@@ -44,4 +46,20 @@ export const actualizarComprobacion = async (
 
 export const borrarComprobacion = async (servidorId: string, id: number): Promise<void> => {
   await api.delete(`/servidores/${servidorId}/comprobaciones/${id}`);
+};
+
+// Acciones remotas: el agente las recoge en su siguiente envío de métricas (cada 5 s)
+
+export const pedirAccion = async (
+  servidorId: string, servicio: ServicioRef, accion: AccionServicio,
+): Promise<AccionRegistro> => {
+  const response = await api.post<AccionRegistro>(`/servidores/${servidorId}/acciones`, { ...servicio, accion });
+  return response.data;
+};
+
+/** Historial de acciones de los servidores visibles, de la más reciente a la más antigua. */
+export const getAcciones = async (servidorId?: string): Promise<AccionRegistro[]> => {
+  const params = servidorId ? { servidor_id: servidorId } : undefined;
+  const response = await api.get<AccionRegistro[]>('/servicios/acciones', { params });
+  return response.data;
 };
