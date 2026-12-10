@@ -89,21 +89,26 @@ def test_origen_o_accion_desconocidos_se_rechazan(api, escenario):
     assert informar(api, srv["token_auth"], servicio("x", acciones=["borrar"])).status_code == 422
 
 
-def test_degradado_avisa_y_empeorar_a_fallido_vuelve_a_avisar(api, escenario, notificaciones):
+def test_degradado_es_un_aviso_que_sube_a_critico_si_el_servicio_cae(api, escenario, notificaciones):
     admin, srv = escenario
     token = srv["token_auth"]
     informar(api, token, servicio("tienda/web", origen="docker"), origenes=["docker"])
     vigilar(api, admin, srv["id"], ("docker", "tienda/web"))
 
     informar(api, token, servicio("tienda/web", "degradado", "docker"), origenes=["docker"])
+    alerta = api.client.get("/api/alertas/", headers=api.auth(admin)).json()[0]
+    assert (alerta["clave"], alerta["gravedad"]) == ("servicio:docker:tienda/web", "aviso")
+    assert alerta["mensaje"] == "Servicio vigilado [docker] tienda/web está degradado (antes: activo)"
+
     informar(api, token, servicio("tienda/web", "fallido", "docker"), origenes=["docker"])
-    assert mensajes(api, admin) == [
-        "Servicio vigilado [docker] tienda/web ha fallado (antes: degradado)",
-        "Servicio vigilado [docker] tienda/web está degradado (antes: activo)",
-    ]
-    # De fallido a degradado mejora: no avisa
+    [alerta] = api.client.get("/api/alertas/", headers=api.auth(admin)).json()
+    assert alerta["gravedad"] == "critico"
+    assert alerta["mensaje"] == "Servicio vigilado [docker] tienda/web ha fallado (antes: degradado)"
+    assert "[CRÍTICO]" in notificaciones[1][1] and "sube de aviso a crítico" in notificaciones[1][1]
+
+    # De fallido a degradado mejora: no avisa ni baja de gravedad
     informar(api, token, servicio("tienda/web", "degradado", "docker"), origenes=["docker"])
-    assert len(mensajes(api, admin)) == 2
+    assert api.client.get("/api/alertas/", headers=api.auth(admin)).json()[0]["gravedad"] == "critico"
     assert len(notificaciones) == 2
 
 
@@ -198,8 +203,13 @@ def test_renombrar_y_borrar_una_comprobacion(api, escenario, db_session):
     assert r.status_code == 200, r.text
     assert [v["nombre"] for v in vigilados(api, admin, srv["id"])] == ["api"]
 
+    informar(api, srv["token_auth"], servicio("api", origen="http"), origenes=["http"])
+    informar(api, srv["token_auth"], servicio("api", "fallido", "http"), origenes=["http"])
     assert api.client.delete(f"/api/servidores/{srv['id']}/comprobaciones/{cid}", headers=api.auth(admin)).status_code == 204
     assert vigilados(api, admin, srv["id"]) == []
+    # Su alerta deja de tener sentido
+    [alerta] = api.client.get("/api/alertas/", headers=api.auth(admin)).json()
+    assert (alerta["estado"], alerta["resolucion"]) == ("resuelta", "sin_vigilancia")
     assert db_session.query(ServicioVigilado).count() == 0
     assert api.client.delete(f"/api/servidores/{srv['id']}/comprobaciones/{cid}", headers=api.auth(admin)).status_code == 404
 

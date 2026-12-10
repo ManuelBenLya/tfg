@@ -18,13 +18,13 @@ const PASOS = [
   {
     numero: '03',
     titulo: 'Recibe los avisos',
-    texto: 'Cuando se supera un umbral o falla un servicio vigilado se crea una alerta y se avisa por correo, Discord o Slack.',
+    texto: 'Cuando un problema se mantiene o falla un servicio vigilado se abre una alerta, se avisa por correo, Discord o Slack, y se avisa otra vez cuando se resuelve.',
   },
 ];
 
 const CARACTERISTICAS = [
   { icono: Building2, titulo: 'Una cuenta por empresa', texto: 'Los servidores, métricas y alertas de cada empresa están aislados de las demás.' },
-  { icono: SlidersHorizontal, titulo: 'Umbrales por servidor', texto: 'Límites de CPU, RAM, disco y latencia ajustables en cada nodo.' },
+  { icono: SlidersHorizontal, titulo: 'Reglas por servidor', texto: 'Límites de aviso y crítico para CPU, RAM, disco y latencia, y cuánto tiempo deben superarse para alertar.' },
   { icono: ListChecks, titulo: 'Servicios vigilados', texto: 'Elige qué servicios importan (nginx, postgresql...) y entérate si se detienen.' },
   { icono: BellRing, titulo: 'Roles y avisos', texto: 'Administradores y técnicos con servidores asignados; avisos multicanal.' },
 ];

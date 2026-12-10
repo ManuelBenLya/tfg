@@ -31,14 +31,14 @@ export default function SeccionNotificaciones({ usuario }: { usuario: Usuario })
   };
 
   return (
-    <Seccion icono={Bell} titulo="Notificaciones" subtitulo="Dónde recibir los avisos cuando un servidor supera sus umbrales o falla un servicio vigilado.">
+    <Seccion icono={Bell} titulo="Notificaciones" subtitulo="Dónde recibir los avisos cuando se abre, empeora o se resuelve una alerta de tus servidores.">
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="flex flex-col justify-between gap-4 rounded border border-border bg-body p-3.5 sm:flex-row sm:items-center">
           <div className="flex items-start gap-3">
             <Mail className="mt-0.5 text-light" size={18} aria-hidden="true" />
             <div>
               <p className="text-title font-medium text-sm">Notificaciones por correo</p>
-              <p className="text-xs text-light mt-0.5">Recibe un correo cuando se genere una alerta en tus servidores.</p>
+              <p className="text-xs text-light mt-0.5">Recibe un correo cuando se abra, empeore o se resuelva una alerta en tus servidores.</p>
             </div>
           </div>
           <label className="relative inline-flex items-center cursor-pointer">

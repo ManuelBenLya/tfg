@@ -29,11 +29,12 @@ def registrar_servicios(
     y actualiza los servicios vigilados, alertando de los que fallan. En la respuesta van las
     comprobaciones HTTP que el agente debe ejecutar hasta el próximo informe.
     """
-    mensajes = crud_servicio.registrar_informe(db, servidor, informe.servicios, informe.origenes)
-    if mensajes:
-        background_tasks.add_task(notificar_alertas_servicios_bg, servidor.id, mensajes)
+    eventos = crud_servicio.registrar_informe(db, servidor, informe.servicios, informe.origenes)
+    if eventos:
+        background_tasks.add_task(notificar_alertas_servicios_bg, servidor.id, eventos)
     comprobaciones = [ComprobacionAgente.model_validate(c).model_dump() for c in servidor.comprobaciones_http]
-    return {"status": "ok", "alertas": len(mensajes), "comprobaciones": comprobaciones}
+    nuevas = sum(1 for evento in eventos if evento.tipo == "nueva")
+    return {"status": "ok", "alertas": nuevas, "comprobaciones": comprobaciones}
 
 
 @router.get("/vigilados", response_model=list[ServicioVigiladoResponse])

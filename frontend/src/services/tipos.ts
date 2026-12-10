@@ -18,10 +18,20 @@ export interface Servidor {
   nombre: string;
   ip_direccion: string;
   estado: 'Online' | 'Offline' | string;
+  // Reglas de alerta: los umbral_* son los límites críticos; los aviso_*, los de aviso.
+  // CPU, RAM y disco en %, latencia en ms.
   umbral_cpu: number | null;
   umbral_ram: number | null;
   umbral_disco: number | null;
   umbral_red: number | null;
+  aviso_cpu: number | null;
+  aviso_ram: number | null;
+  aviso_disco: number | null;
+  aviso_red: number | null;
+  alerta_duracion_min: number;
+  alerta_desconexion: boolean;
+  /** Mantenimiento: hasta esta fecha las alertas no se notifican. */
+  silenciado_hasta: string | null;
   usuarios_con_acceso: UsuarioResumen[];
 }
 
@@ -68,13 +78,30 @@ export interface SerieMetricas {
   puntos: PuntoSerie[];
 }
 
+export type GravedadAlerta = 'aviso' | 'critico';
+export type TipoAlerta = 'umbral' | 'anomalia' | 'servicio' | 'conexion';
+
+/** Un problema con principio y fin: se abre, puede subir a crítico y se resuelve (sola o a mano). */
 export interface Alerta {
   id: number;
   servidor_id: string;
   servidor_nombre: string;
+  /** Qué problema es: cpu, ram, disco, red, conexion o servicio:<origen>:<nombre>. */
+  clave: string;
+  tipo: TipoAlerta | string;
+  gravedad: GravedadAlerta;
+  estado: 'activa' | 'resuelta';
   mensaje: string;
-  leida: boolean;
+  valor: number | null;
+  limite: number | null;
+  /** Cuándo empezó el problema. */
   tiempo: string;
+  ultima_vez: string | null;
+  resuelta_en: string | null;
+  resolucion: 'automatica' | 'manual' | 'sin_vigilancia' | 'migracion' | null;
+  reconocida_por: string | null;
+  reconocida_en: string | null;
+  silenciada: boolean;
 }
 
 export interface ConfiguracionSmtp {

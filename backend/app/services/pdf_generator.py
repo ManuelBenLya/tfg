@@ -5,6 +5,8 @@ from zoneinfo import ZoneInfo
 
 from fpdf import FPDF
 
+from app.services.reglas_alerta import limites
+
 ZONA_HORARIA = ZoneInfo("Europe/Madrid")
 
 
@@ -33,42 +35,45 @@ def _fmt(valor, sufijo: str, decimales: int = 1) -> str:
 def generar_conclusion_simbolica(metricas: dict, servidor) -> str:
     """
     Motor simbólico basado en reglas de producción (If-Then) que genera un diagnóstico
-    textual a partir de las métricas medias y de los umbrales configurados EN ESTE SERVIDOR
-    (antes los límites de CPU y disco estaban fijos en el código: 85 % y 90 %).
-    Regla general: >= umbral -> crítico; >= 85 % del umbral -> aviso preventivo.
+    textual a partir de las métricas medias y de las reglas de alerta configuradas EN ESTE
+    SERVIDOR: >= límite crítico -> riesgo; >= límite de aviso -> aviso preventivo.
     """
+    textos = {
+        "cpu": ("cpu_avg",
+                "La carga media del procesador supera el límite crítico: posible cuello de botella de cómputo.",
+                "La CPU trabaja por encima del límite de aviso de forma sostenida."),
+        "ram": ("ram_pct_avg",
+                "El uso medio de memoria RAM supera el límite crítico: riesgo de inestabilidad o de uso excesivo de swap.",
+                "La memoria RAM supera el límite de aviso."),
+        "disco": ("disco_avg",
+                  "El almacenamiento supera el límite crítico: se requiere limpieza urgente o ampliación del volumen.",
+                  "El disco supera el límite de aviso de ocupación."),
+        "red": ("red_avg",
+                "La latencia media de red supera el límite crítico: revisa la conectividad del nodo.",
+                "La latencia de red supera el límite de aviso."),
+    }
     reglas = [
-        ("cpu_avg", servidor.umbral_cpu or 90.0,
-         "La carga media del procesador supera el umbral configurado: posible cuello de botella de cómputo.",
-         "La CPU trabaja cerca del umbral configurado de forma sostenida."),
-        ("ram_pct_avg", servidor.umbral_ram or 90.0,
-         "El uso medio de memoria RAM supera el umbral: riesgo de inestabilidad o de uso excesivo de swap.",
-         "La memoria RAM está cerca del umbral configurado."),
-        ("disco_avg", servidor.umbral_disco or 90.0,
-         "El almacenamiento supera el umbral: se requiere limpieza urgente o ampliación del volumen.",
-         "El disco se acerca al umbral de ocupación configurado."),
-        ("red_avg", servidor.umbral_red or 500.0,
-         "La latencia media de red supera el umbral: revisa la conectividad del nodo.",
-         "La latencia de red es elevada respecto al umbral configurado."),
+        (clave, *limites(servidor, metrica), texto_critico, texto_aviso)
+        for metrica, (clave, texto_critico, texto_aviso) in textos.items()
     ]
 
     if all(metricas.get(clave) is None for clave, *_ in reglas):
         return "No hay métricas de las últimas 24 horas: no es posible emitir un diagnóstico."
 
     criticos, avisos = [], []
-    for clave, umbral, texto_critico, texto_aviso in reglas:
+    for clave, aviso, critico, texto_critico, texto_aviso in reglas:
         valor = metricas.get(clave)
         if valor is None:
             continue
-        if valor >= umbral:
+        if valor >= critico:
             criticos.append(texto_critico)
-        elif valor >= umbral * 0.85:
+        elif valor >= aviso:
             avisos.append(texto_aviso)
 
     if criticos:
         return "ATENCIÓN: se han detectado los siguientes riesgos: " + " ".join(criticos + avisos)
     if avisos:
-        return "El servidor opera dentro de sus umbrales, pero conviene vigilarlo: " + " ".join(avisos)
+        return "El servidor opera por debajo de sus límites críticos, pero conviene vigilarlo: " + " ".join(avisos)
     return "El servidor presenta un rendimiento estable y opera dentro de los parámetros de normalidad."
 
 

@@ -26,7 +26,7 @@ const ENLACES: Enlace[] = [
   { href: '/settings', texto: 'Ajustes', icono: SlidersHorizontal },
 ];
 
-export default function Sidebar({ alertasPendientes = 0 }: { alertasPendientes?: number }) {
+export default function Sidebar({ alertasActivas = 0, alertasCriticas = 0 }: { alertasActivas?: number; alertasCriticas?: number }) {
   const router = useRouter();
   const ruta = usePathname();
   const usuario = useUsuarioActual();
@@ -58,9 +58,12 @@ export default function Sidebar({ alertasPendientes = 0 }: { alertasPendientes?:
             >
               <Icono size={16} className={activo ? 'text-main' : 'text-light group-hover:text-title'} aria-hidden="true" />
               {texto}
-              {href === '/alerts' && alertasPendientes > 0 && (
-                <span className="ml-auto rounded-sm bg-warn px-1.5 font-mono text-[11px] font-bold text-body" aria-label={`${alertasPendientes} pendientes`}>
-                  {alertasPendientes}
+              {href === '/alerts' && alertasActivas > 0 && (
+                <span
+                  className={`ml-auto rounded-sm px-1.5 font-mono text-[11px] font-bold text-body ${alertasCriticas > 0 ? 'bg-danger' : 'bg-warn'}`}
+                  aria-label={alertasCriticas > 0 ? `${alertasActivas} activas, ${alertasCriticas} críticas` : `${alertasActivas} activas`}
+                >
+                  {alertasActivas}
                 </span>
               )}
             </Link>

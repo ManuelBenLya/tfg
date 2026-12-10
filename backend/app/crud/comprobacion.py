@@ -40,7 +40,7 @@ def actualizar(db: Session, servidor: Servidor, comprobacion_id: int, datos: Com
     _nombre_libre(servidor, datos.nombre, excepto=comprobacion.id)
     if datos.nombre != comprobacion.nombre:
         # Al cambiar el nombre se vigila como un servicio nuevo: su estado llegará en el próximo informe
-        crud_servicio.dejar_de_vigilar(servidor, "http", comprobacion.nombre)
+        crud_servicio.dejar_de_vigilar(db, servidor, "http", comprobacion.nombre)
         crud_servicio.vigilar(servidor, "http", datos.nombre)
     for campo, valor in datos.model_dump().items():
         setattr(comprobacion, campo, valor)
@@ -51,6 +51,6 @@ def actualizar(db: Session, servidor: Servidor, comprobacion_id: int, datos: Com
 
 def borrar(db: Session, servidor: Servidor, comprobacion_id: int) -> None:
     comprobacion = obtener(servidor, comprobacion_id)
-    crud_servicio.dejar_de_vigilar(servidor, "http", comprobacion.nombre)
+    crud_servicio.dejar_de_vigilar(db, servidor, "http", comprobacion.nombre)
     servidor.comprobaciones_http.remove(comprobacion)
     db.commit()

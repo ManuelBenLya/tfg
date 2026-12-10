@@ -5,7 +5,7 @@ Cada agente inserta una lectura cada ~6 segundos (unas 14.000 al día por servid
 sin limpieza la tabla de métricas crece sin límite y acaba llenando el espacio del plan
 gratuito de la base de datos. Se borran:
   - las métricas con más de RETENCION_METRICAS_DIAS días;
-  - las alertas YA RESUELTAS con más de RETENCION_ALERTAS_DIAS días (las pendientes nunca).
+  - las alertas YA RESUELTAS con más de RETENCION_ALERTAS_DIAS días (las activas nunca).
 
 La limpieza se hace desde la aplicación (y no con una política de TimescaleDB) para que
 funcione igual con TimescaleDB que con un PostgreSQL normal, como el de Supabase.
@@ -42,7 +42,7 @@ def purgar_datos_antiguos(db: Session, ahora: datetime | None = None) -> dict:
         limite = ahora - timedelta(days=settings.RETENCION_ALERTAS_DIAS)
         resultado["alertas"] = (
             db.query(Alerta)
-            .filter(Alerta.leida.is_(True), Alerta.tiempo < limite)
+            .filter(Alerta.estado == "resuelta", Alerta.tiempo < limite)
             .delete(synchronize_session=False)
         )
 

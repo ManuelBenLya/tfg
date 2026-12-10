@@ -39,6 +39,20 @@ export const haceTiempo = (iso: string, ahora = Date.now()) => {
   return `hace ${Math.floor(segundos / 86400)} d`;
 };
 
+/** Duración en texto corto, como en las notificaciones: "menos de 1 min", "23 min", "2 h 5 min", "3 d 4 h". */
+export const duracion = (desdeIso: string, hasta: number | string = Date.now()) => {
+  const fin = typeof hasta === 'string' ? new Date(hasta).getTime() : hasta;
+  let minutos = Math.max(0, Math.floor((fin - new Date(desdeIso).getTime()) / 60000));
+  if (minutos < 1) return 'menos de 1 min';
+  if (minutos < 60) return `${minutos} min`;
+  let horas = Math.floor(minutos / 60);
+  minutos %= 60;
+  if (horas < 24) return minutos ? `${horas} h ${minutos} min` : `${horas} h`;
+  const dias = Math.floor(horas / 24);
+  horas %= 24;
+  return horas ? `${dias} d ${horas} h` : `${dias} d`;
+};
+
 const SALUD: Record<string, string> = { unhealthy: 'no sano', starting: 'comprobando salud' };
 
 /**

@@ -148,18 +148,22 @@ def test_purga_borra_metricas_y_alertas_resueltas_antiguas(api, admin_y_servidor
         )
 
     db_session.add_all([metrica(40), metrica(31), metrica(1)])
+    def alerta(mensaje, estado, dias):
+        return Alerta(servidor_id=servidor_id, clave=mensaje, tipo="umbral", gravedad="aviso", mensaje=mensaje,
+                      estado=estado, tiempo=ahora - timedelta(days=dias))
+
     db_session.add_all([
-        Alerta(servidor_id=servidor_id, mensaje="resuelta antigua", leida=True, tiempo=ahora - timedelta(days=100)),
-        Alerta(servidor_id=servidor_id, mensaje="pendiente antigua", leida=False, tiempo=ahora - timedelta(days=100)),
-        Alerta(servidor_id=servidor_id, mensaje="resuelta reciente", leida=True, tiempo=ahora - timedelta(days=5)),
+        alerta("resuelta antigua", "resuelta", 100),
+        alerta("activa antigua", "activa", 100),
+        alerta("resuelta reciente", "resuelta", 5),
     ])
     db_session.commit()
 
     assert purgar_datos_antiguos(db_session) == {"metricas": 2, "alertas": 1}
 
     assert db_session.query(MetricaHardware).count() == 1
-    # Las alertas pendientes nunca se borran, por antiguas que sean
-    assert sorted(a.mensaje for a in db_session.query(Alerta)) == ["pendiente antigua", "resuelta reciente"]
+    # Las alertas activas nunca se borran, por antiguas que sean
+    assert sorted(a.mensaje for a in db_session.query(Alerta)) == ["activa antigua", "resuelta reciente"]
 
 
 def test_retencion_desactivada_no_borra_nada(api, admin_y_servidor, db_session, monkeypatch):

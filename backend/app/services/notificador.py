@@ -11,6 +11,7 @@ import requests
 from app.core.cifrado import SecretoIlegible, descifrar
 from app.core.config import settings
 from app.core.webhooks import es_webhook_discord_valido, es_webhook_slack_valido
+from app.crud.alerta import EventoAlerta, servidor_silenciado
 from app.models.enums import RolUsuario
 from app.models.models import Empresa, Servidor, Usuario
 
@@ -123,14 +124,35 @@ def enviar_email(empresa: Empresa | None, destinatario: str, asunto: str, cuerpo
 
 
 # -------------------------------------------------------------------
-# ALERTAS
+# NOTIFICACIONES DE ALERTAS
 # -------------------------------------------------------------------
-def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
+# Discord pide el color como entero: rojo, naranja y verde
+COLOR_DISCORD = {"CRÍTICO": 15158332, "AVISO": 15105570, "RESUELTA": 3066993}
+TITULO = {"CRÍTICO": "🚨 ALERTA CRÍTICA", "AVISO": "⚠️ AVISO", "RESUELTA": "✅ ALERTA RESUELTA"}
+
+
+def etiqueta_principal(eventos: list[EventoAlerta]) -> str:
+    """La más grave del grupo: decide el título, el color y el asunto."""
+    etiquetas = {e.etiqueta for e in eventos}
+    for etiqueta in ("CRÍTICO", "AVISO", "RESUELTA"):
+        if etiqueta in etiquetas:
+            return etiqueta
+    return "AVISO"
+
+
+def enviar_notificaciones_alerta(db, servidor: Servidor, eventos: list[EventoAlerta]):
     """
-    Distribuye notificaciones de alerta por todos los canales configurados
-    (Discord, Slack, Email) a los usuarios con permisos sobre el servidor.
+    Distribuye un grupo de eventos de alerta de un servidor por todos los canales configurados
+    (Discord, Slack, Email) a los usuarios con permisos sobre el servidor, en un solo mensaje.
     Destinatarios: administradores de la empresa + técnicos asignados al servidor.
+    Un servidor en mantenimiento (silenciado) no notifica.
     """
+    if not eventos:
+        return
+    if servidor_silenciado(servidor):
+        logger.info(f"Servidor {servidor.nombre} silenciado: no se notifican {len(eventos)} eventos de alerta")
+        return
+
     admins = db.query(Usuario).filter(
         Usuario.empresa_id == servidor.empresa_id,
         Usuario.rol == RolUsuario.ADMIN.value
@@ -145,8 +167,15 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
     # Dict comprehension por ID para deduplicar usuarios que sean admin y estén asignados
     usuarios_a_notificar = list({u.id: u for u in (admins + tecnicos)}.values())
 
-    logger.info(f"Notificando alerta a {len(usuarios_a_notificar)} usuarios para el servidor {servidor.nombre}")
+    logger.info(f"Notificando {len(eventos)} eventos de alerta a {len(usuarios_a_notificar)} usuarios para el servidor {servidor.nombre}")
     fecha = _fecha_actual()
+    principal = etiqueta_principal(eventos)
+    titulo = f"{TITULO[principal]} ({NOMBRE_PRODUCTO})"
+    detalle = "\n".join(e.linea for e in eventos)
+    if principal == "RESUELTA":
+        descripcion = f"Se han resuelto alertas del servidor **{servidor.nombre}**."
+    else:
+        descripcion = f"Se ha detectado un problema en el servidor **{servidor.nombre}**."
 
     for user in usuarios_a_notificar:
         # Solo dominios oficiales (protección SSRF también para URLs guardadas antes de validar)
@@ -155,13 +184,13 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
                 payload = {
                     "embeds": [
                         {
-                            "title": f"🚨 ALERTA DE INFRAESTRUCTURA ({NOMBRE_PRODUCTO})",
-                            "description": f"Se ha detectado una anomalía en el servidor **{servidor.nombre}**.",
-                            "color": 15158332,
+                            "title": titulo,
+                            "description": descripcion,
+                            "color": COLOR_DISCORD[principal],
                             "fields": [
                                 {"name": "Servidor", "value": servidor.nombre, "inline": True},
                                 {"name": "Dirección IP", "value": servidor.ip_direccion, "inline": True},
-                                {"name": "Detalle", "value": mensaje, "inline": False},
+                                {"name": "Detalle", "value": detalle[:1024], "inline": False},
                                 {"name": "Fecha", "value": fecha, "inline": False}
                             ]
                         }
@@ -176,9 +205,9 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
             try:
                 payload = {
                     "text": (
-                        f"🚨 *ALERTA DE INFRAESTRUCTURA ({NOMBRE_PRODUCTO})* 🚨\n"
+                        f"*{titulo}*\n"
                         f"*Servidor:* {servidor.nombre} (IP: {servidor.ip_direccion})\n"
-                        f"*Detalle:* {mensaje}\n*Fecha:* {fecha}"
+                        f"*Detalle:*\n{detalle}\n*Fecha:* {fecha}"
                     )
                 }
                 res = requests.post(user.slack_webhook.strip(), json=payload, timeout=5)
@@ -189,11 +218,11 @@ def enviar_notificaciones_alerta(db, servidor: Servidor, mensaje: str):
         if user.recibir_alertas_email is not False:
             cuerpo = (
                 f"{NOMBRE_PRODUCTO} - Sistema de Monitorización de Infraestructura\n\n"
-                "Se ha generado una alerta en uno de tus servidores:\n\n"
+                f"{descripcion.replace('**', '')}\n\n"
                 f"Servidor: {servidor.nombre}\n"
                 f"IP: {servidor.ip_direccion}\n"
-                f"Alerta: {mensaje}\n"
                 f"Fecha: {fecha}\n\n"
+                f"{detalle}\n\n"
                 "Accede al panel de control para más detalles.\n"
             )
-            enviar_email(servidor.empresa, user.email, f"ALERTA {NOMBRE_PRODUCTO}: {servidor.nombre}", cuerpo)
+            enviar_email(servidor.empresa, user.email, f"[{principal}] {NOMBRE_PRODUCTO}: {servidor.nombre}", cuerpo)

@@ -8,6 +8,8 @@ os.environ["DATABASE_URL"] = "sqlite://"
 # La limpieza periódica (retención) se prueba llamándola directamente, no en segundo plano
 os.environ["MANTENIMIENTO_AUTOMATICO"] = "false"
 
+from datetime import timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
@@ -15,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
+from app.core.tiempo import ahora_utc
 from app.db.database import Base, get_db
 from app.core.limitador import limitador
 from app.services import alertas_servicios, motor_alertas
@@ -60,9 +63,14 @@ def limitador_limpio():
 
 @pytest.fixture(scope="function")
 def notificaciones(monkeypatch):
-    """Sustituye el envío real de notificaciones (email/Discord/Slack) y registra las llamadas."""
+    """
+    Sustituye el envío real de notificaciones (email/Discord/Slack) y registra las llamadas:
+    (id del servidor, texto con una línea por evento, eventos).
+    """
     enviadas = []
-    registrar = lambda db, servidor, mensaje: enviadas.append((servidor.id, mensaje))
+    registrar = lambda db, servidor, eventos: enviadas.append(
+        (servidor.id, "\n".join(e.linea for e in eventos), list(eventos))
+    )
     monkeypatch.setattr(motor_alertas, "enviar_notificaciones_alerta", registrar)
     monkeypatch.setattr(alertas_servicios, "enviar_notificaciones_alerta", registrar)
     return enviadas
@@ -148,6 +156,19 @@ class Api:
         return self.client.post(
             "/api/metricas/", json=self.metrica(**valores), headers={"x-server-token": token_servidor}
         )
+
+    def enviar_sostenida(self, token_servidor: str, minutos: float = 5, cada: int = 30, **valores):
+        """
+        Lecturas iguales durante los últimos `minutos` (una cada `cada` segundos, terminando
+        ahora): las alertas de métricas solo saltan si el problema se mantiene en el tiempo.
+        """
+        ahora = ahora_utc()
+        pasos = int(minutos * 60 // cada)
+        for i in range(pasos, -1, -1):
+            lectura = self.metrica(**valores)
+            lectura["tiempo"] = (ahora - timedelta(seconds=i * cada)).isoformat()
+            r = self.client.post("/api/metricas/", json=lectura, headers={"x-server-token": token_servidor})
+            assert r.status_code == 201, r.text
 
 
 @pytest.fixture

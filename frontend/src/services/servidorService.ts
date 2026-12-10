@@ -8,11 +8,17 @@ export interface ServidorCreado extends Servidor {
   token_auth: string;
 }
 
-export interface UmbralesPayload {
+export interface ReglasAlerta {
+  aviso_cpu: number;
   umbral_cpu: number;
+  aviso_ram: number;
   umbral_ram: number;
+  aviso_disco: number;
   umbral_disco: number;
+  aviso_red: number;
   umbral_red: number;
+  alerta_duracion_min: number;
+  alerta_desconexion: boolean;
 }
 
 export const getServidores = async (): Promise<Servidor[]> => {
@@ -31,8 +37,14 @@ export const regenerarToken = async (servidorId: string): Promise<string> => {
   return response.data.token_auth;
 };
 
-export const actualizarUmbrales = async (servidorId: string, umbrales: UmbralesPayload): Promise<Mensaje> => {
-  const response = await api.patch<Mensaje>(`/servidores/${servidorId}/umbrales`, umbrales);
+export const actualizarReglasAlerta = async (servidorId: string, reglas: ReglasAlerta): Promise<Mensaje> => {
+  const response = await api.put<Mensaje>(`/servidores/${servidorId}/reglas-alerta`, reglas);
+  return response.data;
+};
+
+/** Mantenimiento: las alertas se registran pero no se notifican. Con 0 minutos se quita. */
+export const silenciarServidor = async (servidorId: string, minutos: number): Promise<Mensaje & { silenciado_hasta: string | null }> => {
+  const response = await api.post<Mensaje & { silenciado_hasta: string | null }>(`/servidores/${servidorId}/silenciar`, { minutos });
   return response.data;
 };
 

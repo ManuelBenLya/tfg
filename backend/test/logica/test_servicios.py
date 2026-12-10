@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 
-from app.models.models import Alerta, ServicioVigilado
+from app.models.models import ServicioVigilado
 
 
 def servicio(nombre, estado="activo", arranque="automatico", descripcion=None):
@@ -97,7 +97,14 @@ def test_alerta_cuando_un_vigilado_pasa_a_fallido_y_no_se_repite(api, escenario,
     assert vigilado[0]["cambio_estado"] is not None
 
 
-def test_un_servicio_que_se_reinicia_en_bucle_no_genera_una_alerta_por_minuto(api, escenario, db_session):
+def pasan_minutos(db_session, minutos):
+    """Simula que el último cambio de estado de los vigilados fue hace `minutos`."""
+    for vigilado in db_session.query(ServicioVigilado):
+        vigilado.cambio_estado = vigilado.cambio_estado - timedelta(minutes=minutos)
+    db_session.commit()
+
+
+def test_un_servicio_que_se_reinicia_en_bucle_es_una_sola_alerta(api, escenario, db_session, notificaciones):
     admin, srv = escenario
     token = srv["token_auth"]
     informar(api, token, servicio("worker"))
@@ -106,15 +113,46 @@ def test_un_servicio_que_se_reinicia_en_bucle_no_genera_una_alerta_por_minuto(ap
     informar(api, token, servicio("worker", "fallido"))
     informar(api, token, servicio("worker"))
     informar(api, token, servicio("worker", "fallido"))
-    assert len(alertas(api, admin)) == 1
-
-    # Pasada la ventana de 15 minutos, una nueva caída sí avisa
-    alerta = db_session.query(Alerta).one()
-    alerta.tiempo = alerta.tiempo - timedelta(minutes=20)
-    db_session.commit()
     informar(api, token, servicio("worker"))
+    [alerta] = alertas(api, admin)
+    assert (alerta["clave"], alerta["tipo"], alerta["gravedad"], alerta["estado"]) == (
+        "servicio:sistema:worker", "servicio", "critico", "activa")
+    assert len(notificaciones) == 1
+
+
+def test_la_alerta_se_resuelve_cuando_el_servicio_lleva_dos_minutos_activo(api, escenario, db_session, notificaciones):
+    admin, srv = escenario
+    token = srv["token_auth"]
+    informar(api, token, servicio("worker"))
+    vigilar(api, admin, srv["id"], "worker")
     informar(api, token, servicio("worker", "fallido"))
-    assert len(alertas(api, admin)) == 2
+    informar(api, token, servicio("worker"))
+
+    pasan_minutos(db_session, 1)
+    informar(api, token, servicio("worker"))
+    assert alertas(api, admin)[0]["estado"] == "activa"
+
+    pasan_minutos(db_session, 1)
+    informar(api, token, servicio("worker"))
+    [alerta] = alertas(api, admin)
+    assert (alerta["estado"], alerta["resolucion"]) == ("resuelta", "automatica")
+    assert notificaciones[-1][1].startswith("[RESUELTA] Servicio vigilado worker vuelve a estar activo (duró")
+
+    # Una caída posterior es una alerta nueva
+    informar(api, token, servicio("worker", "fallido"))
+    assert [a["estado"] for a in alertas(api, admin)] == ["activa", "resuelta"]
+
+
+def test_dejar_de_vigilar_un_servicio_resuelve_su_alerta(api, escenario):
+    admin, srv = escenario
+    token = srv["token_auth"]
+    informar(api, token, servicio("worker"), servicio("cron"))
+    vigilar(api, admin, srv["id"], "worker", "cron")
+    informar(api, token, servicio("worker", "fallido"), servicio("cron"))
+
+    vigilar(api, admin, srv["id"], "cron")
+    [alerta] = alertas(api, admin)
+    assert (alerta["estado"], alerta["resolucion"]) == ("resuelta", "sin_vigilancia")
 
 
 def test_un_vigilado_que_desaparece_queda_como_no_encontrado(api, escenario):

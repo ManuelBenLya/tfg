@@ -1,10 +1,12 @@
 """
-Visibilidad de servidores por rol, regeneración del token del agente, umbrales, borrado en
-cascada, historial de alertas e informe PDF.
+Visibilidad de servidores por rol, regeneración del token del agente, reglas de alerta y
+silencio, borrado en cascada, historial de alertas e informe PDF.
 """
+import uuid
+
 import pytest
 
-from app.models.models import MetricaHardware
+from app.models.models import Alerta, MetricaHardware
 from app.services.pdf_generator import _texto_pdf, generar_conclusion_simbolica
 
 
@@ -71,9 +73,85 @@ def test_umbrales_fuera_de_rango_se_rechazan(api, equipo, campo, valor):
     assert r.status_code == 422
 
 
-def test_servidor_nuevo_tiene_umbral_de_ram_en_porcentaje(api, equipo):
+def test_servidor_nuevo_tiene_reglas_de_alerta_por_defecto(api, equipo):
     servidor = api.client.get("/api/servidores/", headers=api.auth(equipo["admin1"])).json()[0]
-    assert servidor["umbral_ram"] == 90.0
+    limites = {m: (servidor[f"aviso_{m}"], servidor[f"umbral_{m}"]) for m in ("cpu", "ram", "disco", "red")}
+    assert limites == {"cpu": (80.0, 95.0), "ram": (85.0, 95.0), "disco": (85.0, 95.0), "red": (300.0, 1000.0)}
+    assert (servidor["alerta_duracion_min"], servidor["alerta_desconexion"], servidor["silenciado_hasta"]) == (5, True, None)
+
+
+REGLAS = {
+    "aviso_cpu": 70, "umbral_cpu": 90, "aviso_ram": 80, "umbral_ram": 92, "aviso_disco": 75, "umbral_disco": 90,
+    "aviso_red": 200, "umbral_red": 800, "alerta_duracion_min": 10, "alerta_desconexion": False,
+}
+
+
+def test_reglas_de_alerta_se_guardan_y_se_devuelven(api, equipo):
+    auth = api.auth(equipo["admin1"])
+    r = api.client.put(f"/api/servidores/{equipo['srv']['id']}/reglas-alerta", json=REGLAS, headers=auth)
+    assert r.status_code == 200
+
+    servidor = api.client.get("/api/servidores/", headers=auth).json()[0]
+    assert {campo: servidor[campo] for campo in REGLAS} == REGLAS
+
+
+@pytest.mark.parametrize("cambio", [
+    {"aviso_cpu": 95},  # aviso por encima del crítico
+    {"alerta_duracion_min": 0},
+    {"alerta_duracion_min": 61},
+    {"aviso_red": 0},
+])
+def test_reglas_de_alerta_no_validas_se_rechazan(api, equipo, cambio):
+    r = api.client.put(
+        f"/api/servidores/{equipo['srv']['id']}/reglas-alerta", json={**REGLAS, **cambio}, headers=api.auth(equipo["admin1"])
+    )
+    assert r.status_code == 422
+
+
+def test_un_tecnico_no_puede_cambiar_las_reglas_ni_silenciar(api, equipo):
+    srv = equipo["srv"]["id"]
+    api.client.put(f"/api/servidores/{srv}/asignar-usuarios", json={"usuario_ids": [equipo["tecnico_id"]]},
+                   headers=api.auth(equipo["admin1"]))
+    auth = api.auth(equipo["tecnico"])
+    assert api.client.put(f"/api/servidores/{srv}/reglas-alerta", json=REGLAS, headers=auth).status_code == 403
+    assert api.client.post(f"/api/servidores/{srv}/silenciar", json={"minutos": 60}, headers=auth).status_code == 403
+
+
+def test_la_forma_anterior_de_cambiar_umbrales_baja_el_aviso_si_hace_falta(api, equipo):
+    auth = api.auth(equipo["admin1"])
+    umbrales = {"umbral_cpu": 60, "umbral_ram": 95, "umbral_disco": 95, "umbral_red": 1000}
+    assert api.client.patch(f"/api/servidores/{equipo['srv']['id']}/umbrales", json=umbrales, headers=auth).status_code == 200
+
+    servidor = api.client.get("/api/servidores/", headers=auth).json()[0]
+    assert (servidor["aviso_cpu"], servidor["umbral_cpu"]) == (60.0, 60.0)
+    assert (servidor["aviso_ram"], servidor["umbral_ram"]) == (85.0, 95.0)
+
+
+def test_silenciar_y_quitar_el_silencio(api, equipo):
+    auth = api.auth(equipo["admin1"])
+    url = f"/api/servidores/{equipo['srv']['id']}/silenciar"
+
+    r = api.client.post(url, json={"minutos": 240}, headers=auth)
+    assert r.status_code == 200 and r.json()["mensaje"] == "Notificaciones silenciadas durante 4 h"
+    hasta = r.json()["silenciado_hasta"]
+    assert hasta.endswith("+00:00")
+    assert api.client.get("/api/servidores/", headers=auth).json()[0]["silenciado_hasta"] == hasta
+
+    r = api.client.post(url, json={"minutos": 0}, headers=auth)
+    assert r.status_code == 200 and r.json()["silenciado_hasta"] is None
+    assert api.client.get("/api/servidores/", headers=auth).json()[0]["silenciado_hasta"] is None
+    assert api.client.post(url, json={"minutos": 8 * 24 * 60}, headers=auth).status_code == 422
+
+
+def test_desactivar_la_alerta_de_desconexion_resuelve_la_activa(api, equipo, db_session):
+    db_session.add(Alerta(servidor_id=uuid.UUID(equipo["srv"]["id"]), clave="conexion", tipo="conexion",
+                          gravedad="critico", mensaje="El agente ha dejado de enviar datos"))
+    db_session.commit()
+    auth = api.auth(equipo["admin1"])
+
+    api.client.put(f"/api/servidores/{equipo['srv']['id']}/reglas-alerta", json=REGLAS, headers=auth)
+    [alerta] = api.client.get("/api/alertas/", headers=auth).json()
+    assert (alerta["estado"], alerta["resolucion"]) == ("resuelta", "sin_vigilancia")
 
 
 def test_borrar_servidor_borra_sus_metricas_en_cascada(api, equipo, db_session):
@@ -90,7 +168,7 @@ def test_borrar_servidor_borra_sus_metricas_en_cascada(api, equipo, db_session):
 # Alertas
 # -------------------------------------------------------------------
 def test_alertas_incluyen_el_nombre_del_servidor_y_las_resueltas_no_desaparecen(api, equipo):
-    api.enviar_metrica(equipo["srv"]["token_auth"], cpu_usage_pct=99.0, disk_usage_pct=99.0)
+    api.enviar_sostenida(equipo["srv"]["token_auth"], cpu_usage_pct=99.0, disk_usage_pct=99.0)
     auth = api.auth(equipo["admin1"])
 
     pendientes = api.client.get("/api/alertas/pendientes", headers=auth).json()
@@ -107,11 +185,12 @@ def test_alertas_incluyen_el_nombre_del_servidor_y_las_resueltas_no_desaparecen(
 
 
 def test_tecnico_no_asignado_no_puede_resolver_alertas(api, equipo):
-    api.enviar_metrica(equipo["srv"]["token_auth"], cpu_usage_pct=99.0)
+    api.enviar_sostenida(equipo["srv"]["token_auth"], cpu_usage_pct=99.0)
     alerta = api.client.get("/api/alertas/pendientes", headers=api.auth(equipo["admin1"])).json()[0]
 
-    r = api.client.patch(f"/api/alertas/{alerta['id']}/marcar-leida", headers=api.auth(equipo["tecnico"]))
-    assert r.status_code == 403
+    for accion in ("marcar-leida", "resolver", "reconocer"):
+        r = api.client.patch(f"/api/alertas/{alerta['id']}/{accion}", headers=api.auth(equipo["tecnico"]))
+        assert r.status_code == 403
     assert api.client.get("/api/alertas/", headers=api.auth(equipo["tecnico"])).json() == []
 
 

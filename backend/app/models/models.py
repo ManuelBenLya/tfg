@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Integer, Boolean, DateTime, ForeignKey, Table, Float, JSON, UniqueConstraint
+from sqlalchemy import Column, String, Integer, Boolean, DateTime, ForeignKey, Index, Table, Float, JSON, UniqueConstraint, text
 from sqlalchemy.sql import func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -72,12 +72,23 @@ class Servidor(Base):
     token_auth = Column(String, unique=True, nullable=False)
     estado = Column(String, nullable=False, default="Offline")
 
-    # Umbrales de alerta. CPU, RAM y disco en porcentaje (%); red en milisegundos.
-    # (umbral_ram era antes un valor absoluto en MB, que no servía para máquinas de distinto tamaño)
-    umbral_cpu = Column(Float, default=90.0)
-    umbral_ram = Column(Float, default=90.0)
-    umbral_disco = Column(Float, default=90.0)
-    umbral_red = Column(Float, default=500.0)
+    # Reglas de alerta. CPU, RAM y disco en porcentaje (%); red en milisegundos.
+    # Cada métrica tiene dos límites: los umbral_* son los críticos (los únicos que existían antes)
+    # y los aviso_* los de aviso. Un límite solo salta si se supera de forma sostenida durante
+    # alerta_duracion_min minutos (ver app/services/motor_alertas.py).
+    umbral_cpu = Column(Float, default=95.0)
+    umbral_ram = Column(Float, default=95.0)
+    umbral_disco = Column(Float, default=95.0)
+    umbral_red = Column(Float, default=1000.0)
+    aviso_cpu = Column(Float, default=80.0)
+    aviso_ram = Column(Float, default=85.0)
+    aviso_disco = Column(Float, default=85.0)
+    aviso_red = Column(Float, default=300.0)
+    alerta_duracion_min = Column(Integer, nullable=False, default=5, server_default="5")
+    # Alerta si el agente deja de enviar datos (se puede quitar en equipos que se apagan a diario)
+    alerta_desconexion = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    # Mantenimiento: hasta esta fecha las alertas se registran pero no se notifican
+    silenciado_hasta = Column(DateTime(timezone=True), nullable=True)
 
     # Última lista completa de servicios del sistema que envió el agente (systemd o servicios
     # de Windows). Solo se guarda la foto más reciente: sirve para elegir cuáles vigilar.
@@ -136,14 +147,40 @@ class MetricaHardware(Base):
 
 
 class Alerta(Base):
-    """Modelo de alertas generadas automáticamente cuando una métrica supera su umbral."""
+    """
+    Un problema de un servidor, con principio y fin: se abre cuando se cumple su condición,
+    se actualiza mientras dura (puede subir de aviso a crítico) y se resuelve sola cuando
+    desaparece, o a mano. Cada problema tiene una clave ("cpu", "conexion",
+    "servicio:docker:web"...) y solo puede haber una alerta activa por servidor y clave.
+    """
     __tablename__ = "alertas"
+    __table_args__ = (
+        # Garantiza "una activa por problema" aunque dos lecturas se evalúen a la vez
+        Index(
+            "uq_alertas_activa", "servidor_id", "clave", unique=True,
+            postgresql_where=text("estado = 'activa'"), sqlite_where=text("estado = 'activa'"),
+        ),
+        Index("ix_alertas_servidor_estado", "servidor_id", "estado"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     servidor_id = Column(UUID(as_uuid=True), ForeignKey("servidores.id", ondelete="CASCADE"), index=True)
+    clave = Column(String(400), nullable=False)
+    tipo = Column(String(20), nullable=False)  # umbral, anomalia, servicio o conexion
+    gravedad = Column(String(10), nullable=False)  # aviso o critico
+    estado = Column(String(10), nullable=False, default="activa")  # activa o resuelta
     mensaje = Column(String, nullable=False)
-    leida = Column(Boolean, default=False)
-    tiempo = Column(DateTime(timezone=True), server_default=func.now())
+    valor = Column(Float, nullable=True)  # Último valor medido (media de la ventana)
+    limite = Column(Float, nullable=True)  # Límite superado
+    tiempo = Column(DateTime(timezone=True), server_default=func.now())  # Cuándo empezó
+    ultima_vez = Column(DateTime(timezone=True), nullable=True)  # Última vez que se cumplía
+    resuelta_en = Column(DateTime(timezone=True), nullable=True)
+    resolucion = Column(String(20), nullable=True)  # automatica, manual, sin_vigilancia o migracion
+    reconocida_por_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id", ondelete="SET NULL"), nullable=True)
+    reconocida_por_email = Column(String(255), nullable=True)  # Se conserva aunque se borre el usuario
+    reconocida_en = Column(DateTime(timezone=True), nullable=True)
+    # Abierta con el servidor en mantenimiento: no se notificó
+    silenciada = Column(Boolean, nullable=False, default=False, server_default=text("false"))
 
     servidor = relationship("Servidor", back_populates="alertas")
 

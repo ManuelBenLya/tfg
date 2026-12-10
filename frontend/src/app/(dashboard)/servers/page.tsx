@@ -1,14 +1,14 @@
 "use client";
 
 import { useState } from 'react';
-import { FileText, KeyRound, ListChecks, Loader2, Pencil, Plus, Search, SlidersHorizontal, Trash2, Users } from 'lucide-react';
+import { BellOff, FileText, KeyRound, ListChecks, Loader2, Pencil, Plus, Search, SlidersHorizontal, Trash2, Users } from 'lucide-react';
 
 import { ESTADOS_PROBLEMA, EstadoServidor } from '@/components/ui/Estado';
 import ModalAsignarUsuarios from '@/components/ui/ModalAsignarUsuarios';
 import ModalNuevoServidor from '@/components/ui/ModalNuevoServidor';
 import ModalServicios from '@/components/ui/ModalServicios';
 import ModalToken from '@/components/ui/ModalToken';
-import ModalUmbrales from '@/components/ui/ModalUmbrales';
+import ModalReglasAlerta, { estaSilenciado, resumenReglas } from '@/components/ui/ModalReglasAlerta';
 import { CabeceraPagina } from '@/components/ui/Panel';
 import { useAhora } from '@/hooks/useAhora';
 import { useCarga } from '@/hooks/useCarga';
@@ -187,9 +187,16 @@ export default function ServersPage() {
               filtrados.map((srv) => (
                 <tr key={srv.id}>
                   <th scope="row" className="!pl-4">
-                    <span className="block font-medium text-title">{srv.nombre}</span>
-                    <span className="block font-mono text-[11px] text-light">
-                      CPU {srv.umbral_cpu ?? 90}% · RAM {srv.umbral_ram ?? 90}% · disco {srv.umbral_disco ?? 90}% · red {srv.umbral_red ?? 500} ms
+                    <span className="flex items-center gap-1.5 font-medium text-title">
+                      {srv.nombre}
+                      {estaSilenciado(srv, ahora) && (
+                        <span title="En mantenimiento: sus alertas no se notifican" className="text-warn">
+                          <BellOff size={13} aria-label="Notificaciones silenciadas" />
+                        </span>
+                      )}
+                    </span>
+                    <span className="block font-mono text-[11px] text-light" title="Límites de aviso/crítico y duración de las reglas de alerta">
+                      {resumenReglas(srv)}
                     </span>
                   </th>
                   <td className="font-mono text-xs">{srv.ip_direccion}</td>
@@ -223,7 +230,7 @@ export default function ServersPage() {
                           <button onClick={() => setServidorAsignando(srv)} title="Asignar técnicos" aria-label={`Asignar técnicos a ${srv.nombre}`} className="btn-icono">
                             <Users size={17} />
                           </button>
-                          <button onClick={() => setServidorEditando(srv)} title="Umbrales de alerta" aria-label={`Umbrales de ${srv.nombre}`} className="btn-icono">
+                          <button onClick={() => setServidorEditando(srv)} title="Reglas de alerta y mantenimiento" aria-label={`Reglas de alerta de ${srv.nombre}`} className="btn-icono">
                             <SlidersHorizontal size={17} />
                           </button>
                           <button onClick={() => handleRegenerarToken(srv)} title="Generar un token nuevo para el agente" aria-label={`Nuevo token para ${srv.nombre}`} className="btn-icono">
@@ -256,17 +263,10 @@ export default function ServersPage() {
       )}
 
       {servidorEditando && (
-        <ModalUmbrales
-          servidorId={servidorEditando.id}
-          nombreServidor={servidorEditando.nombre}
-          umbralesActuales={{
-            cpu: servidorEditando.umbral_cpu ?? 90,
-            ram: servidorEditando.umbral_ram ?? 90,
-            disco: servidorEditando.umbral_disco ?? 90,
-            red: servidorEditando.umbral_red ?? 500,
-          }}
+        <ModalReglasAlerta
+          servidor={servidorEditando}
           onClose={() => setServidorEditando(null)}
-          onUpdateSuccess={servidores.recargar}
+          onGuardado={servidores.recargar}
         />
       )}
 

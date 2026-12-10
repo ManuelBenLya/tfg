@@ -14,7 +14,7 @@ from app.crud.servidor import hash_token, ids_servidores_visibles
 from app.db.database import get_db
 from app.models.models import MetricaHardware, Servidor, Usuario
 from app.schemas.metrica import MetricaCreate, MetricaResponse, SerieMetricas
-from app.services.motor_alertas import evaluar_umbrales_y_alertar_bg
+from app.services.motor_alertas import evaluar_alertas_bg
 
 router = APIRouter(tags=["Métricas"])
 
@@ -63,7 +63,7 @@ def registrar_metrica(
 ):
     """
     Recibe una lectura de hardware desde el agente, la persiste y
-    delega la evaluación de umbrales a una tarea en segundo plano
+    delega la evaluación de las alertas a una tarea en segundo plano
     para no bloquear la respuesta al agente.
     """
     # Detrás de un proxy (Render) la IP real llega en X-Forwarded-For; uvicorn la aplica
@@ -77,7 +77,7 @@ def registrar_metrica(
 
     es_reciente = metrica.tiempo is None or ahora_utc() - a_utc(metrica.tiempo) <= ANTIGUEDAD_MAXIMA_PARA_ALERTAR
     if es_reciente:
-        background_tasks.add_task(evaluar_umbrales_y_alertar_bg, metrica.model_dump(), servidor.id)
+        background_tasks.add_task(evaluar_alertas_bg, servidor.id)
 
     # Las acciones pedidas desde el panel viajan en esta respuesta: el agente no escucha conexiones
     return {"status": "ok", "ordenes": crud_accion.ordenes_para_agente(db, servidor)}

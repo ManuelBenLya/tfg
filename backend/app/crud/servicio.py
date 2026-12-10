@@ -4,16 +4,19 @@ Kubernetes y comprobaciones HTTP. Cada uno se identifica por su origen y su nomb
 
 El agente envía cada minuto la lista completa. De esa lista se guarda solo la foto más reciente
 (para poder elegir qué vigilar) y se actualiza el estado de los servicios vigilados. Cuando uno
-vigilado PASA a un estado con problemas se crea una alerta; mientras siga así no se repite.
+vigilado PASA a un estado con problemas se abre su alerta (degradado es aviso; caído, crítico);
+si empeora, sube a crítico, y se resuelve sola cuando lleva un par de minutos activo.
 """
 from datetime import timedelta
 from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
 
-from app.core.tiempo import a_utc, a_utc_sin_zona, ahora_utc
+from app.core.tiempo import a_utc_sin_zona, ahora_utc
+from app.crud import alerta as crud_alerta
+from app.crud.alerta import EventoAlerta
 from app.crud.servidor import query_servidores_visibles
-from app.models.models import AccionServicio, Alerta, ServicioVigilado, Servidor, Usuario
+from app.models.models import AccionServicio, ServicioVigilado, Servidor, Usuario
 from app.schemas.servicio import ServicioRef, ServicioReportado
 
 ESTADOS_PROBLEMA = {"fallido", "degradado", "detenido", "no_encontrado"}
@@ -21,8 +24,9 @@ ESTADOS_PROBLEMA = {"fallido", "degradado", "detenido", "no_encontrado"}
 ESTADOS_GRAVES = ESTADOS_PROBLEMA - {"degradado"}
 ESTADOS_TRANSICION = {"iniciando", "deteniendo", "recargando", "pausado"}
 
-# Un servicio que se reinicia en bucle no debe generar una alerta por minuto
-VENTANA_DEBOUNCE = timedelta(minutes=15)
+# La alerta se resuelve cuando el servicio lleva este tiempo activo: si se reinicia en bucle,
+# sigue siendo la misma alerta en lugar de abrirse y cerrarse cada minuto
+ACTIVO_PARA_RESOLVER = timedelta(minutes=2)
 # Si un administrador lo ha parado desde el panel hace poco, que esté parado no es una alerta
 VENTANA_PARADA_INTENCIONADA = timedelta(minutes=10)
 
@@ -44,6 +48,14 @@ def clave(origen: Optional[str], nombre: str) -> Clave:
 def etiqueta(origen: str, nombre: str) -> str:
     """Nombre en los mensajes. Los del sistema van sin prefijo, como antes de existir los orígenes."""
     return nombre if origen == "sistema" else f"[{origen}] {nombre}"
+
+
+def clave_alerta(origen: str, nombre: str) -> str:
+    return f"servicio:{origen}:{nombre}"
+
+
+def gravedad_alerta(estado: str) -> str:
+    return "aviso" if estado == "degradado" else "critico"
 
 
 def mensaje_alerta(origen: str, nombre: str, estado: str, anterior: Optional[str]) -> str:
@@ -68,27 +80,6 @@ def _prioridad(estado: Optional[str]) -> int:
 
 def _ordenar(vigilados: list[ServicioVigilado]) -> list[ServicioVigilado]:
     return sorted(vigilados, key=lambda v: (_prioridad(v.estado), v.servidor.nombre.lower(), v.origen, v.nombre.lower()))
-
-
-def _alerta_reciente(db: Session, servidor_id, origen: str, nombre: str, estado: str) -> bool:
-    """¿Se avisó ya de este mismo problema de este servicio hace poco?"""
-    inicio = f"{PREFIJO_ALERTA} {etiqueta(origen, nombre)} {DESCRIPCION_ESTADO[estado]}"
-    ultima = (
-        db.query(Alerta)
-        .filter(
-            Alerta.servidor_id == servidor_id,
-            # autoescape: los nombres pueden contener "_" o "%" (comodines de LIKE)
-            Alerta.mensaje.startswith(inicio, autoescape=True),
-        )
-        .order_by(Alerta.tiempo.desc())
-        .first()
-    )
-    if not ultima or ultima.tiempo is None:
-        return False
-    # El mensaje completo es "<inicio>" o "<inicio> (antes: ...)"
-    if ultima.mensaje != inicio and not ultima.mensaje.startswith(inicio + " ("):
-        return False
-    return ahora_utc() - a_utc(ultima.tiempo) < VENTANA_DEBOUNCE
 
 
 def _empeora(estado: str, anterior: Optional[str]) -> bool:
@@ -118,9 +109,10 @@ def _foto(servidor: Servidor) -> dict[Clave, dict]:
 
 def registrar_informe(
     db: Session, servidor: Servidor, servicios: list[ServicioReportado], origenes: Iterable[str] = ("sistema",)
-) -> list[str]:
-    """Guarda el informe del agente y devuelve los mensajes de las alertas nuevas."""
-    ahora = a_utc_sin_zona(ahora_utc())
+) -> list[EventoAlerta]:
+    """Guarda el informe del agente y devuelve los cambios de sus alertas que hay que notificar."""
+    momento = ahora_utc()
+    ahora = a_utc_sin_zona(momento)
     origenes = set(origenes) | {s.origen for s in servicios}
     informados = {clave(s.origen, s.nombre): s for s in servicios}
 
@@ -130,7 +122,8 @@ def registrar_informe(
     servidor.servicios_json = sorted(conservados + nuevos, key=lambda s: ((s.get("origen") or "sistema"), s["nombre"].lower()))
     servidor.servicios_actualizado = ahora
 
-    alertas = []
+    eventos = []
+    activas = crud_alerta.activas(db, servidor.id, prefijo="servicio:")
     parados = _parados_desde_el_panel(db, servidor.id, ahora)
     for vigilado in servidor.servicios_vigilados:
         if vigilado.origen not in origenes:
@@ -148,23 +141,35 @@ def registrar_informe(
             estado = "no_encontrado"
 
         anterior = vigilado.estado
+        clave_de_alerta = clave_alerta(vigilado.origen, vigilado.nombre)
+        alerta = activas.get(clave_de_alerta)
         if estado != anterior:
             vigilado.cambio_estado = ahora
             intencionado = estado in ("detenido", "fallido") and clave(vigilado.origen, vigilado.nombre) in parados
-            if (_empeora(estado, anterior) and not intencionado
-                    and not _alerta_reciente(db, servidor.id, vigilado.origen, vigilado.nombre, estado)):
-                alertas.append(Alerta(
-                    servidor_id=servidor.id,
-                    mensaje=mensaje_alerta(vigilado.origen, vigilado.nombre, estado, anterior),
-                    leida=False,
-                ))
+            if _empeora(estado, anterior) and not intencionado:
+                gravedad = gravedad_alerta(estado)
+                mensaje = mensaje_alerta(vigilado.origen, vigilado.nombre, estado, anterior)
+                if alerta is None:
+                    alerta, evento = crud_alerta.abrir(
+                        db, servidor, clave=clave_de_alerta, tipo="servicio", gravedad=gravedad,
+                        mensaje=mensaje, ahora=momento,
+                    )
+                    activas[clave_de_alerta] = alerta
+                    eventos.append(evento)
+                elif crud_alerta.sube(alerta.gravedad, gravedad):
+                    eventos.append(crud_alerta.escalar(alerta, gravedad=gravedad, mensaje=mensaje, ahora=momento))
         vigilado.estado = estado
         vigilado.actualizado = ahora
 
-    if alertas:
-        db.add_all(alertas)
+        if alerta is not None:
+            if estado in ESTADOS_PROBLEMA:
+                alerta.ultima_vez = momento
+            elif estado == "activo" and vigilado.cambio_estado and ahora - vigilado.cambio_estado >= ACTIVO_PARA_RESOLVER:
+                texto = f"{PREFIJO_ALERTA} {etiqueta(vigilado.origen, vigilado.nombre)} vuelve a estar activo"
+                eventos.append(crud_alerta.resolver(alerta, texto=texto, ahora=momento))
+
     db.commit()
-    return [alerta.mensaje for alerta in alertas]
+    return eventos
 
 
 def _respuesta_vigilado(vigilado: ServicioVigilado, foto: Optional[dict[Clave, dict]] = None) -> dict:
@@ -229,6 +234,7 @@ def actualizar_vigilados(db: Session, servidor: Servidor, refs: list[ServicioRef
     for (origen, nombre), vigilado in actuales.items():
         if origen != "http" and (origen, nombre) not in pedidas:
             db.delete(vigilado)
+            _resolver_sin_vigilancia(db, servidor, origen, nombre)
 
     for origen, nombre in sorted(pedidas - set(actuales)):
         db.add(_nuevo_vigilado(servidor, origen, nombre))
@@ -237,17 +243,25 @@ def actualizar_vigilados(db: Session, servidor: Servidor, refs: list[ServicioRef
     return servicios_de_servidor(servidor)
 
 
+def _resolver_sin_vigilancia(db: Session, servidor: Servidor, origen: str, nombre: str) -> None:
+    """Si ya no se vigila, su alerta activa (si la hay) deja de tener sentido."""
+    alerta = crud_alerta.activas(db, servidor.id).get(clave_alerta(origen, nombre))
+    if alerta is not None:
+        crud_alerta.resolver(alerta, texto=alerta.mensaje, resolucion="sin_vigilancia")
+
+
 def vigilar(servidor: Servidor, origen: str, nombre: str) -> None:
     """Añade un vigilado si no existe (sin confirmar la transacción)."""
     if not any(v.origen == origen and v.nombre == nombre for v in servidor.servicios_vigilados):
         servidor.servicios_vigilados.append(_nuevo_vigilado(servidor, origen, nombre))
 
 
-def dejar_de_vigilar(servidor: Servidor, origen: str, nombre: str) -> None:
-    """Quita un vigilado (sin confirmar la transacción)."""
+def dejar_de_vigilar(db: Session, servidor: Servidor, origen: str, nombre: str) -> None:
+    """Quita un vigilado y resuelve su alerta activa (sin confirmar la transacción)."""
     for vigilado in list(servidor.servicios_vigilados):
         if vigilado.origen == origen and vigilado.nombre == nombre:
             servidor.servicios_vigilados.remove(vigilado)
+    _resolver_sin_vigilancia(db, servidor, origen, nombre)
 
 
 def vigilados_visibles(db: Session, usuario: Usuario, servidor_id=None) -> list[dict]:

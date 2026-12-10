@@ -15,7 +15,7 @@ import Panel, { CabeceraPagina, SinDatos } from '@/components/ui/Panel';
 import { ESTADOS_PROBLEMA } from '@/components/ui/Estado';
 import { useAhora } from '@/hooks/useAhora';
 import { useCarga } from '@/hooks/useCarga';
-import { getAlertasPendientes } from '@/services/alertaService';
+import { getAlertasActivas } from '@/services/alertaService';
 import { extraerMensajeError } from '@/services/api';
 import { describirIntervalo, formatoEjeTiempo, formatoNumero } from '@/services/formato';
 import { getSerie, getUltimas } from '@/services/metricaService';
@@ -64,7 +64,7 @@ export default function DashboardPage() {
 
   const serie = useCarga(() => getSerie(rango, vista), `serie|${rango}|${vista}`, rango === '15m' || rango === '1h' ? 10000 : 60000);
   const ultimas = useCarga(() => getUltimas(vista), `ultimas|${vista}`, 10000);
-  const alertas = useCarga(getAlertasPendientes, 'alertas', 15000);
+  const alertas = useCarga(getAlertasActivas, 'alertas', 15000);
   const vigilados = useCarga(() => getVigilados(vista), `vigilados|${vista}`, 20000);
 
   const datosGraficas: PuntoGrafica[] = (serie.datos?.puntos ?? []).map((p) => ({
@@ -83,6 +83,7 @@ export default function DashboardPage() {
   const ramActual = media(lecturasActuales.flatMap((m) => (m.ram_usage_pct === null ? [] : [m.ram_usage_pct])));
 
   const alertasVista = (alertas.datos ?? []).filter((a) => vista === 'all' || a.servidor_id === vista);
+  const criticasVista = alertasVista.filter((a) => a.gravedad === 'critico').length;
   const serviciosConProblemas = (vigilados.datos ?? []).filter((s) => s.estado && ESTADOS_PROBLEMA.includes(s.estado)).length;
   const errorCarga = servidores.error || serie.error;
   const intervalo = serie.datos && hayDatos && (
@@ -118,24 +119,33 @@ export default function DashboardPage() {
           />
         )}
         <Kpi
-          etiqueta="Alertas pendientes"
+          etiqueta="Alertas activas"
           valor={String(alertasVista.length)}
-          tono={alertasVista.length > 0 ? 'text-warn' : 'text-title'}
-          sub={serviciosConProblemas > 0
-            ? <span className="text-danger">{serviciosConProblemas} {serviciosConProblemas === 1 ? 'servicio vigilado con problemas' : 'servicios vigilados con problemas'}</span>
-            : alertasVista.length > 0 ? 'revísalas en Alertas' : 'nada pendiente'}
+          tono={criticasVista > 0 ? 'text-danger' : alertasVista.length > 0 ? 'text-warn' : 'text-title'}
+          sub={alertasVista.length === 0
+            ? 'nada pendiente'
+            : (
+              <span>
+                {criticasVista > 0 && <span className="text-danger">{criticasVista} {criticasVista === 1 ? 'crítica' : 'críticas'}</span>}
+                {criticasVista > 0 && alertasVista.length > criticasVista && ' · '}
+                {alertasVista.length > criticasVista && (
+                  <span className="text-warn">{alertasVista.length - criticasVista} {alertasVista.length - criticasVista === 1 ? 'aviso' : 'avisos'}</span>
+                )}
+                {serviciosConProblemas > 0 && ` · ${serviciosConProblemas} ${serviciosConProblemas === 1 ? 'servicio con problemas' : 'servicios con problemas'}`}
+              </span>
+            )}
         />
         <Kpi
           etiqueta="CPU"
           valor={cpuActual === null ? '—' : formatoNumero(cpuActual)}
           unidad={cpuActual === null ? undefined : '%'}
-          sub={servidorElegido ? `umbral ${servidorElegido.umbral_cpu ?? 90} %` : sufijoMedia}
+          sub={servidorElegido ? `aviso ${servidorElegido.aviso_cpu ?? 80} % · crítico ${servidorElegido.umbral_cpu ?? 95} %` : sufijoMedia}
         />
         <Kpi
           etiqueta="RAM"
           valor={ramActual === null ? '—' : formatoNumero(ramActual)}
           unidad={ramActual === null ? undefined : '%'}
-          sub={servidorElegido ? `umbral ${servidorElegido.umbral_ram ?? 90} %` : sufijoMedia}
+          sub={servidorElegido ? `aviso ${servidorElegido.aviso_ram ?? 85} % · crítico ${servidorElegido.umbral_ram ?? 95} %` : sufijoMedia}
         />
       </div>
 

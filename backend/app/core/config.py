@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     # periódicamente para que la base de datos no crezca sin límite. 0 = no borrar nunca.
     RETENCION_METRICAS_DIAS: int = 30
     RETENCION_ALERTAS_DIAS: int = 90
+    # Tareas periódicas en segundo plano: la retención y la alerta de agentes desconectados
     MANTENIMIENTO_AUTOMATICO: bool = True
     MANTENIMIENTO_INTERVALO_HORAS: int = 6
 

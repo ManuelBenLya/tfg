@@ -1,4 +1,5 @@
 import re
+from datetime import timedelta
 from typing import List
 from uuid import UUID
 
@@ -7,7 +8,9 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
+from app.core.tiempo import ahora_utc
 from app.crud import accion as crud_accion
+from app.crud import alerta as crud_alerta
 from app.crud import comprobacion as crud_comprobacion
 from app.crud import servicio as crud_servicio
 from app.crud import servidor as crud_servidor
@@ -16,10 +19,13 @@ from app.models.models import Servidor, Usuario
 from app.schemas.servidor import (
     AsignarUsuariosRequest,
     MensajeResponse,
+    ReglasAlertaUpdate,
     ServidorCreadoResponse,
     ServidorCreate,
     ServidorResponse,
     ServidorUpdate,
+    SilenciarRequest,
+    SilencioResponse,
     TokenRegeneradoResponse,
     UmbralesUpdate,
 )
@@ -123,14 +129,60 @@ def actualizar_umbrales(
     db: Session = Depends(get_db),
     servidor: Servidor = Depends(get_servidor_admin)
 ):
-    """Actualiza los umbrales de alerta de un servidor. Solo accesible por administradores."""
-    servidor.umbral_cpu = umbrales.umbral_cpu
-    servidor.umbral_ram = umbrales.umbral_ram
-    servidor.umbral_disco = umbrales.umbral_disco
-    servidor.umbral_red = umbrales.umbral_red
+    """
+    Forma anterior de /reglas-alerta: cambia solo los límites críticos (un límite de aviso
+    mayor que el nuevo crítico se baja hasta él). Solo accesible por administradores.
+    """
+    for metrica in ("cpu", "ram", "disco", "red"):
+        critico = getattr(umbrales, f"umbral_{metrica}")
+        setattr(servidor, f"umbral_{metrica}", critico)
+        aviso = getattr(servidor, f"aviso_{metrica}")
+        if aviso is not None and aviso > critico:
+            setattr(servidor, f"aviso_{metrica}", critico)
 
     db.commit()
     return {"mensaje": "Umbrales actualizados correctamente"}
+
+
+@router.put("/{servidor_id}/reglas-alerta", response_model=MensajeResponse)
+def actualizar_reglas_alerta(
+    reglas: ReglasAlertaUpdate,
+    db: Session = Depends(get_db),
+    servidor: Servidor = Depends(get_servidor_admin)
+):
+    """
+    Límites de aviso y críticos de cada métrica, cuánto tiempo deben superarse para alertar y
+    si se avisa cuando el agente deja de enviar datos. Solo accesible por administradores.
+    """
+    for campo, valor in reglas.model_dump().items():
+        setattr(servidor, campo, valor)
+    if not reglas.alerta_desconexion:
+        conexion = crud_alerta.activas(db, servidor.id).get("conexion")
+        if conexion is not None:
+            crud_alerta.resolver(conexion, texto=conexion.mensaje, resolucion="sin_vigilancia")
+    db.commit()
+    return {"mensaje": "Reglas de alerta actualizadas correctamente"}
+
+
+@router.post("/{servidor_id}/silenciar", response_model=SilencioResponse)
+def silenciar_servidor(
+    datos: SilenciarRequest,
+    db: Session = Depends(get_db),
+    servidor: Servidor = Depends(get_servidor_admin)
+):
+    """
+    Mantenimiento: durante los minutos indicados las alertas del servidor se siguen
+    registrando, pero no se notifican. Con 0 se quita el silencio.
+    """
+    if datos.minutos == 0:
+        servidor.silenciado_hasta = None
+        mensaje = "Las alertas del servidor vuelven a notificarse"
+    else:
+        ahora = ahora_utc()
+        servidor.silenciado_hasta = ahora + timedelta(minutes=datos.minutos)
+        mensaje = f"Notificaciones silenciadas durante {crud_alerta.texto_duracion(ahora, servidor.silenciado_hasta)}"
+    db.commit()
+    return {"mensaje": mensaje, "silenciado_hasta": servidor.silenciado_hasta}
 
 
 @router.put("/{servidor_id}/asignar-usuarios", response_model=MensajeResponse)

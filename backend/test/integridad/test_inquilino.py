@@ -74,7 +74,7 @@ def test_no_se_pueden_modificar_servidores_de_otra_empresa(api, escenario, metod
 
 
 def test_alertas_de_otra_empresa_no_son_visibles_ni_modificables(api, escenario):
-    api.enviar_metrica(escenario["srv_b"]["token_auth"], cpu_usage_pct=99.0)
+    api.enviar_sostenida(escenario["srv_b"]["token_auth"], cpu_usage_pct=99.0)
 
     alertas_b = api.client.get("/api/alertas/pendientes", headers=api.auth(escenario["token_b"])).json()
     assert len(alertas_b) == 1
@@ -82,10 +82,9 @@ def test_alertas_de_otra_empresa_no_son_visibles_ni_modificables(api, escenario)
     alertas_a = api.client.get("/api/alertas/pendientes", headers=api.auth(escenario["token_a"])).json()
     assert alertas_a == []
 
-    r = api.client.patch(
-        f"/api/alertas/{alertas_b[0]['id']}/marcar-leida", headers=api.auth(escenario["token_a"])
-    )
-    assert r.status_code == 403
+    for accion in ("marcar-leida", "resolver", "reconocer"):
+        r = api.client.patch(f"/api/alertas/{alertas_b[0]['id']}/{accion}", headers=api.auth(escenario["token_a"]))
+        assert r.status_code == 403
 
 
 def test_no_se_pueden_eliminar_empleados_de_otra_empresa(api, escenario):
