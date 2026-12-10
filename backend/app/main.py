@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import usuarios, servidores, metricas, alertas, servicios
 from app.core.config import settings
+from app.services.lineas_base import bucle_lineas_base
 from app.services.mantenimiento import bucle_mantenimiento
 from app.services.motor_alertas import bucle_alertas
 
@@ -14,10 +15,14 @@ from app.services.motor_alertas import bucle_alertas
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Tareas periódicas mientras la API está en marcha: limpieza de datos antiguos (retención)
-    # y alertas que no dependen de una lectura (agentes que dejan de enviar datos)
+    # alertas que no dependen de una lectura (agentes que dejan de enviar datos) y líneas base
     tareas = []
     if settings.MANTENIMIENTO_AUTOMATICO:
-        tareas = [asyncio.create_task(bucle_mantenimiento()), asyncio.create_task(bucle_alertas())]
+        tareas = [
+            asyncio.create_task(bucle_mantenimiento()),
+            asyncio.create_task(bucle_alertas()),
+            asyncio.create_task(bucle_lineas_base()),
+        ]
     yield
     for tarea in tareas:
         tarea.cancel()

@@ -34,6 +34,7 @@ from app.crud import alerta as crud_alerta
 from app.crud.alerta import EventoAlerta
 from app.db.database import SessionLocal
 from app.models.models import Alerta, MetricaHardware, Servidor
+from app.services import lineas_base
 from app.services.notificador import enviar_notificaciones_alerta
 from app.services.reglas_alerta import duracion, limites
 
@@ -81,6 +82,21 @@ def decidir(ventana: Ventana, cubierta: bool) -> Optional[str]:
     return None
 
 
+def combinar(nivel_fijo: Optional[str], anomala: Optional[bool], vigilada: bool) -> tuple[Optional[str], str]:
+    """
+    Nivel de la alerta de una métrica juntando los límites fijos y la detección de anomalías,
+    y de qué tipo es. Una anomalía es como mucho un aviso; vuelve a la normalidad cuando los
+    límites fijos están en normal y la anomalía ha pasado (o la franja ya no se vigila).
+    """
+    if nivel_fijo in ("critico", "aviso"):
+        return nivel_fijo, "umbral"
+    if anomala:
+        return "aviso", "anomalia"
+    if nivel_fijo == "normal" and (anomala is False or not vigilada):
+        return "normal", "umbral"
+    return None, "umbral"
+
+
 def transicion(gravedad_activa: Optional[str], nivel: Optional[str]) -> Optional[str]:
     """Qué hacer con la alerta de una clave: 'abrir', 'escalar', 'mantener', 'resolver' o None."""
     if nivel is None:
@@ -104,6 +120,15 @@ def mensaje_umbral(metrica: str, nivel: str, media: float, limite: float, minuto
     else:
         medida = f"{NOMBRE[metrica]} al {_formato(metrica, media)}"
     return f"{medida} durante {minutos} min ({nombre_limite}: {_formato(metrica, limite)})"
+
+
+def mensaje_anomalia(metrica: str, media: float, q95: float, franja: int) -> str:
+    """'CPU inusual para la hora: 62 % de media en 10 min (lo normal los laborables a las 03:00: hasta 18 %)'."""
+    return (
+        f"{NOMBRE[metrica]} inusual para la hora: {_formato(metrica, media)} de media en "
+        f"{int(lineas_base.VENTANA_ANOMALIA.total_seconds() // 60)} min "
+        f"(lo normal {lineas_base.describir_franja(franja)}: hasta {_formato(metrica, q95)})"
+    )
 
 
 # -------------------------------------------------------------------
@@ -169,11 +194,13 @@ def _aplicar_metricas(db: Session, servidor: Servidor, activas: dict[str, Alerta
     minutos = duracion(servidor)
     inicio = fin - timedelta(minutes=minutos)
     cubierta, ventanas = resumir_ventana(db, servidor, inicio, fin)
+    anomalias = lineas_base.evaluar(db, servidor, fin)
 
     eventos = []
     for metrica in METRICAS:
         ventana = ventanas[metrica]
-        nivel = decidir(ventana, cubierta)
+        anomalia = anomalias.get(metrica)
+        nivel, tipo = combinar(decidir(ventana, cubierta), anomalia.anomala if anomalia else None, anomalia is not None)
         alerta = activas.get(metrica)
         accion = transicion(alerta.gravedad if alerta else None, nivel)
         if accion is None:
@@ -183,23 +210,35 @@ def _aplicar_metricas(db: Session, servidor: Servidor, activas: dict[str, Alerta
             eventos.append(crud_alerta.resolver(alerta, texto=f"{NOMBRE[metrica]} vuelve a la normalidad", ahora=ahora))
             continue
 
-        aviso, critico = limites(servidor, metrica)
-        limite = critico if nivel == "critico" else aviso
-        mensaje = mensaje_umbral(metrica, nivel, ventana.media, limite, minutos)
+        if tipo == "anomalia":
+            valor, limite, desde = anomalia.media, anomalia.limite, fin - lineas_base.VENTANA_ANOMALIA
+            if accion == "abrir":
+                desde = lineas_base.inicio_anomalia(db, servidor, metrica, fin, anomalia.limite)
+            mensaje = mensaje_anomalia(metrica, anomalia.media, anomalia.linea.q95, anomalia.linea.franja)
+        else:
+            aviso, critico = limites(servidor, metrica)
+            valor, limite, desde = ventana.media, critico if nivel == "critico" else aviso, inicio
+            mensaje = mensaje_umbral(metrica, nivel, ventana.media, limite, minutos)
+
         if accion == "abrir":
-            if crud_alerta.resuelta_a_mano_desde(db, servidor.id, metrica, inicio):
+            if crud_alerta.resuelta_a_mano_desde(db, servidor.id, metrica, desde):
                 continue
             _, evento = crud_alerta.abrir(
-                db, servidor, clave=metrica, tipo="umbral", gravedad=nivel, mensaje=mensaje,
-                valor=ventana.media, limite=limite, desde=a_utc(inicio), ahora=ahora,
+                db, servidor, clave=metrica, tipo=tipo, gravedad=nivel, mensaje=mensaje,
+                valor=valor, limite=limite, desde=a_utc(desde), ahora=ahora,
             )
             eventos.append(evento)
         elif accion == "escalar":
+            alerta.tipo = tipo
             eventos.append(crud_alerta.escalar(
-                alerta, gravedad=nivel, mensaje=mensaje, valor=ventana.media, limite=limite, ahora=ahora,
+                alerta, gravedad=nivel, mensaje=mensaje, valor=valor, limite=limite, ahora=ahora,
             ))
         else:  # mantener
-            alerta.valor = ventana.media
+            if alerta.gravedad == nivel and alerta.tipo != tipo:
+                # Mismo aviso, otro motivo (pasa de inusual a superar el límite fijo, o al revés):
+                # se actualiza sin notificar
+                alerta.tipo, alerta.mensaje, alerta.limite = tipo, mensaje, limite
+            alerta.valor = valor
             alerta.ultima_vez = ahora
     return eventos
 

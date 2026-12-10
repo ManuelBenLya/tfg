@@ -1,5 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 from app.core.tiempo import FechaUTC
 from app.schemas.usuario import UsuarioResumen
@@ -34,6 +34,8 @@ class ServidorResponse(ServidorBase):
     alerta_duracion_min: int = 5
     alerta_desconexion: bool = True
     silenciado_hasta: Optional[FechaUTC] = None
+    anomalias_activas: bool = True
+    sensibilidad: str = "media"
 
     usuarios_con_acceso: List[UsuarioResumen] = []
 
@@ -62,6 +64,9 @@ class ReglasAlertaUpdate(UmbralesUpdate):
     aviso_red: float = Field(gt=0)
     alerta_duracion_min: int = Field(ge=1, le=60)
     alerta_desconexion: bool = True
+    # Umbrales dinámicos. Sin indicar, se mantiene lo que tenga el servidor
+    anomalias_activas: Optional[bool] = None
+    sensibilidad: Optional[Literal["baja", "media", "alta"]] = None
 
     @model_validator(mode="after")
     def aviso_no_supera_al_critico(self):
@@ -77,6 +82,38 @@ class SilenciarRequest(BaseModel):
 class SilencioResponse(BaseModel):
     mensaje: str
     silenciado_hasta: Optional[FechaUTC] = None
+
+class FranjaLineaBase(BaseModel):
+    """Lo normal de una métrica en una franja horaria y si se usa para detectar anomalías."""
+    metrica: str
+    franja: int
+    descripcion: str
+    estado: str  # aprendiendo, irregular, cubierta o lista
+    q05: float
+    q50: float
+    q95: float
+    limite: float
+    muestras: int
+    dias: int
+
+class ResumenLineaBase(BaseModel):
+    """Cuántas de las 48 franjas de una métrica están en cada estado."""
+    metrica: str
+    lista: int = 0
+    aprendiendo: int = 0
+    irregular: int = 0
+    cubierta: int = 0
+
+class LineaBaseResponse(BaseModel):
+    anomalias_activas: bool
+    sensibilidad: str
+    calculada_en: Optional[FechaUTC] = None
+    muestras_minimas: int
+    dias_minimos: int
+    franja_actual: int
+    descripcion_franja_actual: str
+    actual: List[FranjaLineaBase]  # la franja de ahora, una por métrica con datos
+    resumen: List[ResumenLineaBase]
 
 class ServidorUpdate(BaseModel):
     nombre: str = Field(min_length=1, max_length=100)

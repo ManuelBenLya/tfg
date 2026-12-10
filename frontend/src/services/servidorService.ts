@@ -1,5 +1,5 @@
 import api from './api';
-import type { Mensaje, Servidor } from './tipos';
+import type { LineaBase, Mensaje, Sensibilidad, Servidor } from './tipos';
 
 export type { Servidor } from './tipos';
 
@@ -19,6 +19,8 @@ export interface ReglasAlerta {
   umbral_red: number;
   alerta_duracion_min: number;
   alerta_desconexion: boolean;
+  anomalias_activas: boolean;
+  sensibilidad: Sensibilidad;
 }
 
 export const getServidores = async (): Promise<Servidor[]> => {
@@ -39,6 +41,12 @@ export const regenerarToken = async (servidorId: string): Promise<string> => {
 
 export const actualizarReglasAlerta = async (servidorId: string, reglas: ReglasAlerta): Promise<Mensaje> => {
   const response = await api.put<Mensaje>(`/servidores/${servidorId}/reglas-alerta`, reglas);
+  return response.data;
+};
+
+/** Umbrales dinámicos: lo normal en la franja horaria actual y cuánto falta por aprender. */
+export const getLineaBase = async (servidorId: string): Promise<LineaBase> => {
+  const response = await api.get<LineaBase>(`/servidores/${servidorId}/linea-base`);
   return response.data;
 };
 

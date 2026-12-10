@@ -42,6 +42,14 @@ class PuntoSerie(BaseModel):
     disk_usage_pct: Optional[float] = None
     network_latency_ms: Optional[float] = None
     muestras: int
+    # Banda de lo normal para la hora (umbrales dinámicos), solo con un servidor seleccionado
+    # y si esa franja ya se usa para detectar anomalías: de q05 al límite
+    banda_cpu_min: Optional[float] = None
+    banda_cpu_max: Optional[float] = None
+    banda_ram_min: Optional[float] = None
+    banda_ram_max: Optional[float] = None
+    banda_red_min: Optional[float] = None
+    banda_red_max: Optional[float] = None
 
 
 class SerieMetricas(BaseModel):

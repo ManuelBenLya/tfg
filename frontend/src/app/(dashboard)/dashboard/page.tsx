@@ -5,7 +5,7 @@ import { useState } from 'react';
 import CpuChart from '@/components/charts/CpuChart';
 import NetworkChart from '@/components/charts/NetworkChart';
 import RamChart from '@/components/charts/RamChart';
-import type { PuntoGrafica } from '@/components/charts/tipos';
+import { banda, type PuntoGrafica } from '@/components/charts/tipos';
 import ListaNodos from '@/components/dashboard/ListaNodos';
 import PanelDisco from '@/components/dashboard/PanelDisco';
 import PanelServicios from '@/components/dashboard/PanelServicios';
@@ -72,7 +72,11 @@ export default function DashboardPage() {
     cpu: p.cpu_usage_pct,
     ram: p.ram_usage_pct,
     network: p.network_latency_ms,
+    bandaCpu: banda(p.banda_cpu_min, p.banda_cpu_max),
+    bandaRam: banda(p.banda_ram_min, p.banda_ram_max),
+    bandaRed: banda(p.banda_red_min, p.banda_red_max),
   }));
+  const hayBanda = datosGraficas.some((p) => p.bandaCpu || p.bandaRam || p.bandaRed);
   const hayDatos = datosGraficas.length > 0;
   const hayRam = datosGraficas.some((p) => p.ram !== null);
 
@@ -87,7 +91,15 @@ export default function DashboardPage() {
   const serviciosConProblemas = (vigilados.datos ?? []).filter((s) => s.estado && ESTADOS_PROBLEMA.includes(s.estado)).length;
   const errorCarga = servidores.error || serie.error;
   const intervalo = serie.datos && hayDatos && (
-    <span className="font-mono text-xs text-light">media cada {describirIntervalo(serie.datos.intervalo_segundos)}</span>
+    <span className="flex items-center gap-3 font-mono text-xs text-light">
+      {hayBanda && (
+        <span className="flex items-center gap-1.5" title="Umbrales dinámicos: por encima de la banda, el valor es inusual para la hora">
+          <span aria-hidden className="inline-block h-2.5 w-4 rounded-sm border border-dashed border-ok/50 bg-ok/10" />
+          lo normal a esta hora
+        </span>
+      )}
+      <span>media cada {describirIntervalo(serie.datos.intervalo_segundos)}</span>
+    </span>
   );
   const sufijoMedia = servidorElegido ? 'actual' : `media de ${online.size} online`;
 
@@ -151,7 +163,7 @@ export default function DashboardPage() {
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Panel titulo="CPU · %" extra={intervalo} className="xl:col-span-2">
-          {hayDatos ? <CpuChart data={datosGraficas} /> : <SinDatos alto="h-64">{SIN_LECTURAS}</SinDatos>}
+          {hayDatos ? <CpuChart data={datosGraficas} critico={servidorElegido?.umbral_cpu} /> : <SinDatos alto="h-64">{SIN_LECTURAS}</SinDatos>}
         </Panel>
         <ListaNodos servidores={listaServidores} vista={vista} onElegir={setVistaElegida} />
       </div>
@@ -160,10 +172,10 @@ export default function DashboardPage() {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Panel titulo="RAM · %">
-          {hayRam ? <RamChart data={datosGraficas} /> : <SinDatos alto="h-52">{SIN_LECTURAS}</SinDatos>}
+          {hayRam ? <RamChart data={datosGraficas} critico={servidorElegido?.umbral_ram} /> : <SinDatos alto="h-52">{SIN_LECTURAS}</SinDatos>}
         </Panel>
         <Panel titulo="Latencia · ms">
-          {hayDatos ? <NetworkChart data={datosGraficas} /> : <SinDatos alto="h-52">{SIN_LECTURAS}</SinDatos>}
+          {hayDatos ? <NetworkChart data={datosGraficas} critico={servidorElegido?.umbral_red} /> : <SinDatos alto="h-52">{SIN_LECTURAS}</SinDatos>}
         </Panel>
         <PanelDisco metricas={ultimas.datos ?? []} servidores={listaServidores} conNombre={vista === 'all'} />
       </div>

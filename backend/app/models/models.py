@@ -89,6 +89,9 @@ class Servidor(Base):
     alerta_desconexion = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     # Mantenimiento: hasta esta fecha las alertas se registran pero no se notifican
     silenciado_hasta = Column(DateTime(timezone=True), nullable=True)
+    # Umbrales dinámicos: avisar de valores inusuales para la hora (app/services/lineas_base.py)
+    anomalias_activas = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    sensibilidad = Column(String(10), nullable=False, default="media", server_default="media")  # baja, media o alta
 
     # Última lista completa de servicios del sistema que envió el agente (systemd o servicios
     # de Windows). Solo se guarda la foto más reciente: sirve para elegir cuáles vigilar.
@@ -111,6 +114,7 @@ class Servidor(Base):
     acciones_servicio = relationship(
         "AccionServicio", back_populates="servidor", cascade="all, delete-orphan", passive_deletes=True
     )
+    lineas_base = relationship("LineaBase", cascade="all, delete-orphan", passive_deletes=True)
 
 
 class MetricaHardware(Base):
@@ -183,6 +187,26 @@ class Alerta(Base):
     silenciada = Column(Boolean, nullable=False, default=False, server_default=text("false"))
 
     servidor = relationship("Servidor", back_populates="alertas")
+
+
+class LineaBase(Base):
+    """
+    Lo normal en un servidor para una métrica en una franja horaria (hora del día, laborable o
+    fin de semana): percentiles de las medias de 10 minutos de los últimos 28 días. Se
+    recalcula cada hora (app/services/lineas_base.py).
+    """
+    __tablename__ = "lineas_base"
+
+    servidor_id = Column(UUID(as_uuid=True), ForeignKey("servidores.id", ondelete="CASCADE"), primary_key=True)
+    metrica = Column(String(10), primary_key=True)  # cpu, ram o red
+    franja = Column(Integer, primary_key=True)  # 0-23 laborables, 24-47 fines de semana
+    q05 = Column(Float, nullable=False)
+    q50 = Column(Float, nullable=False)
+    q95 = Column(Float, nullable=False)
+    muestras = Column(Integer, nullable=False)
+    dias = Column(Integer, nullable=False)
+    estado = Column(String(15), nullable=False)  # aprendiendo, irregular o lista
+    calculada_en = Column(DateTime(timezone=True), nullable=False)
 
 
 class ServicioVigilado(Base):

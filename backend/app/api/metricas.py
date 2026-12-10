@@ -14,6 +14,7 @@ from app.crud.servidor import hash_token, ids_servidores_visibles
 from app.db.database import get_db
 from app.models.models import MetricaHardware, Servidor, Usuario
 from app.schemas.metrica import MetricaCreate, MetricaResponse, SerieMetricas
+from app.services import lineas_base
 from app.services.motor_alertas import evaluar_alertas_bg
 
 router = APIRouter(tags=["Métricas"])
@@ -93,10 +94,13 @@ def obtener_serie_agregada(
     """
     Serie temporal para las gráficas del panel: medias por intervalo calculadas en la base
     de datos (10 s para 15 min, 30 s para 1 h, 10 min para 24 h y 1 h para 7 días).
-    Sin servidor_id agrega todos los servidores que el usuario puede ver.
+    Sin servidor_id agrega todos los servidores que el usuario puede ver. Con uno concreto,
+    cada punto lleva además la banda de lo normal para su hora (umbrales dinámicos).
     """
     ids = _servidores_consultados(db, current_user, servidor_id)
     intervalo, puntos = crud_metrica.serie_agregada(db, ids, rango)
+    if servidor_id is not None:
+        lineas_base.anadir_bandas(db, db.get(Servidor, servidor_id), puntos)
     return {"rango": rango, "intervalo_segundos": intervalo, "puntos": puntos}
 
 

@@ -48,7 +48,7 @@ def create_metrica(db: Session, metrica: MetricaCreate, servidor_id) -> MetricaH
     return db_metrica
 
 
-def _expresion_intervalo(db: Session, segundos: int):
+def expresion_intervalo(db: Session, segundos: int):
     """
     Inicio del intervalo al que pertenece cada lectura, en segundos desde 1970 (UTC).
     El tamaño se inserta como literal: si fuera un parámetro, PostgreSQL vería dos
@@ -57,8 +57,9 @@ def _expresion_intervalo(db: Session, segundos: int):
     tam = literal_column(str(int(segundos)))
     if db.get_bind().dialect.name == "postgresql":
         return func.floor(func.extract("epoch", MetricaHardware.tiempo) / tam) * tam
-    # SQLite (tests): strftime('%s') devuelve los segundos desde 1970
-    return (cast(func.strftime("%s", MetricaHardware.tiempo), Integer) / tam) * tam
+    # SQLite (tests): strftime('%s') devuelve los segundos desde 1970. "//" es la división
+    # entera: con "/" SQLAlchemy 2 divide con decimales y cada lectura quedaría en su intervalo
+    return (cast(func.strftime("%s", MetricaHardware.tiempo), Integer) // tam) * tam
 
 
 def serie_agregada(db: Session, servidor_ids: list, rango: str) -> tuple[int, list[dict]]:
@@ -71,7 +72,7 @@ def serie_agregada(db: Session, servidor_ids: list, rango: str) -> tuple[int, li
         return segundos, []
 
     desde = a_utc_sin_zona(ahora_utc() - duracion)
-    intervalo = _expresion_intervalo(db, segundos).label("intervalo")
+    intervalo = expresion_intervalo(db, segundos).label("intervalo")
     ram_pct = MetricaHardware.ram_usage_mb * 100.0 / func.nullif(MetricaHardware.ram_total_mb, 0)
 
     filas = (

@@ -2,9 +2,10 @@
 
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 
-import { COLOR, ejeTick, estiloEtiquetaTooltip, estiloTooltip, type PuntoGrafica } from './tipos';
+import { areaBanda, lineaCritico } from './ElementosLimite';
+import { COLOR, ejeTick, estiloEtiquetaTooltip, estiloTooltip, formatoValor, type PropsGrafica } from './tipos';
 
-export default function CpuChart({ data }: { data: PuntoGrafica[] }) {
+export default function CpuChart({ data, critico }: PropsGrafica) {
   return (
     <div className="h-64 w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -17,9 +18,11 @@ export default function CpuChart({ data }: { data: PuntoGrafica[] }) {
             labelStyle={estiloEtiquetaTooltip}
             itemStyle={{ color: COLOR.main }}
             cursor={{ stroke: COLOR.tenue, strokeDasharray: '3 3' }}
-            formatter={(valor) => [`${valor} %`, 'CPU']}
+            formatter={(valor, nombre) => [formatoValor(valor, '%'), nombre]}
           />
-          <Area type="monotone" dataKey="cpu" stroke={COLOR.main} strokeWidth={2} fill={COLOR.main} fillOpacity={0.1} isAnimationActive={false} />
+          {areaBanda('bandaCpu')}
+          {lineaCritico(critico)}
+          <Area type="monotone" dataKey="cpu" name="CPU" stroke={COLOR.main} strokeWidth={2} fill={COLOR.main} fillOpacity={0.1} isAnimationActive={false} />
         </AreaChart>
       </ResponsiveContainer>
     </div>

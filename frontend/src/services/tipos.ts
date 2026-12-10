@@ -32,7 +32,41 @@ export interface Servidor {
   alerta_desconexion: boolean;
   /** Mantenimiento: hasta esta fecha las alertas no se notifican. */
   silenciado_hasta: string | null;
+  /** Umbrales dinámicos: avisar de valores inusuales para la hora. */
+  anomalias_activas: boolean;
+  sensibilidad: Sensibilidad;
   usuarios_con_acceso: UsuarioResumen[];
+}
+
+export type Sensibilidad = 'baja' | 'media' | 'alta';
+export type MetricaDinamica = 'cpu' | 'ram' | 'red';
+export type EstadoFranja = 'aprendiendo' | 'irregular' | 'cubierta' | 'lista';
+
+/** Lo normal de una métrica en una franja horaria (hora del día, laborable o fin de semana). */
+export interface FranjaLineaBase {
+  metrica: MetricaDinamica;
+  franja: number;
+  descripcion: string;
+  estado: EstadoFranja;
+  q05: number;
+  q50: number;
+  q95: number;
+  /** Por encima de esto, el valor es inusual para la hora. */
+  limite: number;
+  muestras: number;
+  dias: number;
+}
+
+export interface LineaBase {
+  anomalias_activas: boolean;
+  sensibilidad: Sensibilidad;
+  calculada_en: string | null;
+  muestras_minimas: number;
+  dias_minimos: number;
+  franja_actual: number;
+  descripcion_franja_actual: string;
+  actual: FranjaLineaBase[];
+  resumen: ({ metrica: MetricaDinamica } & Record<EstadoFranja, number>)[];
 }
 
 export interface Disco {
@@ -70,6 +104,13 @@ export interface PuntoSerie {
   disk_usage_pct: number | null;
   network_latency_ms: number | null;
   muestras: number;
+  // Banda de lo normal para la hora (solo con un servidor elegido y la franja ya aprendida)
+  banda_cpu_min: number | null;
+  banda_cpu_max: number | null;
+  banda_ram_min: number | null;
+  banda_ram_max: number | null;
+  banda_red_min: number | null;
+  banda_red_max: number | null;
 }
 
 export interface SerieMetricas {

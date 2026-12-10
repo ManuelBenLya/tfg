@@ -18,6 +18,7 @@ from app.db.database import get_db
 from app.models.models import Servidor, Usuario
 from app.schemas.servidor import (
     AsignarUsuariosRequest,
+    LineaBaseResponse,
     MensajeResponse,
     ReglasAlertaUpdate,
     ServidorCreadoResponse,
@@ -32,6 +33,7 @@ from app.schemas.servidor import (
 from app.schemas.servicio import (
     AccionCrear, AccionResponse, ComprobacionCrear, ComprobacionResponse, ServiciosServidorResponse, VigiladosUpdate,
 )
+from app.services import lineas_base
 from app.services.pdf_generator import crear_reporte_pdf
 
 
@@ -151,17 +153,40 @@ def actualizar_reglas_alerta(
     servidor: Servidor = Depends(get_servidor_admin)
 ):
     """
-    Límites de aviso y críticos de cada métrica, cuánto tiempo deben superarse para alertar y
-    si se avisa cuando el agente deja de enviar datos. Solo accesible por administradores.
+    Límites de aviso y críticos de cada métrica, cuánto tiempo deben superarse para alertar,
+    si se avisa cuando el agente deja de enviar datos y los umbrales dinámicos (anomalías y
+    sensibilidad). Solo accesible por administradores.
     """
-    for campo, valor in reglas.model_dump().items():
+    estaban_activas = servidor.anomalias_activas
+    for campo, valor in reglas.model_dump(exclude_none=True).items():
         setattr(servidor, campo, valor)
-    if not reglas.alerta_desconexion:
-        conexion = crud_alerta.activas(db, servidor.id).get("conexion")
-        if conexion is not None:
-            crud_alerta.resolver(conexion, texto=conexion.mensaje, resolucion="sin_vigilancia")
+
+    activas = crud_alerta.activas(db, servidor.id)
+    for alerta in activas.values():
+        sin_vigilar = (
+            (alerta.clave == "conexion" and not servidor.alerta_desconexion)
+            or (alerta.tipo == "anomalia" and not servidor.anomalias_activas)
+        )
+        if sin_vigilar:
+            crud_alerta.resolver(alerta, texto=alerta.mensaje, resolucion="sin_vigilancia")
     db.commit()
+    if servidor.anomalias_activas and not estaban_activas:
+        # Se activan: se calcula ya la línea base en lugar de esperar al recálculo horario
+        lineas_base.recalcular(db, servidor)
     return {"mensaje": "Reglas de alerta actualizadas correctamente"}
+
+
+@router.get("/{servidor_id}/linea-base", response_model=LineaBaseResponse)
+def obtener_linea_base(
+    db: Session = Depends(get_db),
+    servidor: Servidor = Depends(get_servidor_permitido)
+):
+    """
+    Umbrales dinámicos del servidor: lo normal en la franja horaria actual para CPU, RAM y
+    latencia, y cuántas franjas están listas, aprendiendo, son irregulares o ya las cubre
+    el límite de aviso fijo.
+    """
+    return lineas_base.resumen(db, servidor)
 
 
 @router.post("/{servidor_id}/silenciar", response_model=SilencioResponse)
