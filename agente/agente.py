@@ -30,7 +30,7 @@ from urllib.parse import urlsplit, urlunsplit
 import psutil
 import requests
 
-from smi_agente import comprobaciones, contenedores, sistema
+from smi_agente import cluster, comprobaciones, contenedores, sistema
 from smi_agente.comun import FuenteParada, NoInstalado, ServiciosNoDisponibles
 
 NOMBRE = "SMI Agente"
@@ -232,11 +232,16 @@ ENVIADA, REINTENTAR, DESCARTAR = "enviada", "reintentar", "descartar"
 class Agente:
     """Recoge y envía las métricas. `registrar` recibe cada mensaje para mostrarlo."""
 
-    def __init__(self, url: str, token: str, registrar=print, enviar_servicios: bool = True, docker: bool = True):
+    def __init__(self, url: str, token: str, registrar=print, enviar_servicios: bool = True, docker: bool = True,
+                 kubernetes: bool = False, kube_contexto: str | None = None, kube_sistema: bool = False):
         self._credenciales = (normalizar_url(url), (token or "").strip())
         self.registrar = registrar
         self.enviar_servicios = enviar_servicios
         self.docker = docker
+        # Kubernetes solo en el agente que representa al clúster (--kubernetes)
+        self.kubernetes = kubernetes
+        self.kube_contexto = kube_contexto or None
+        self.kube_sistema = kube_sistema
         self._proximo_informe_servicios = 0.0
         self._avisos: dict[str, str | None] = {}  # Último aviso por fuente, para no repetirlo cada minuto
         self._pausas: dict[str, float] = {}  # Fuentes que no existen en este equipo: hasta cuándo no probar
@@ -361,6 +366,8 @@ class Agente:
         fuentes = [("sistema", sistema.leer)]
         if self.docker and self._backend_con_origenes:
             fuentes.append(("docker", contenedores.leer))
+        if self.kubernetes and self._backend_con_origenes:
+            fuentes.append(("kubernetes", lambda: cluster.leer(self.kube_contexto, self.kube_sistema)))
 
         servicios, origenes = [], []
         for origen, leer in fuentes:
@@ -550,7 +557,12 @@ def ejecutar_sin_interfaz(argumentos) -> int:
     activada = lambda variable: os.environ.get(variable, "").lower() in ("1", "true", "si", "sí")
     sin_servicios = argumentos.sin_servicios or activada("SMI_SIN_SERVICIOS")
     sin_docker = argumentos.sin_docker or activada("SMI_SIN_DOCKER")
-    agente = Agente(url, token, registrar, enviar_servicios=not sin_servicios, docker=not sin_docker)
+    agente = Agente(
+        url, token, registrar, enviar_servicios=not sin_servicios, docker=not sin_docker,
+        kubernetes=argumentos.kubernetes or activada("SMI_KUBERNETES"),
+        kube_contexto=argumentos.kube_contexto or os.environ.get("SMI_KUBE_CONTEXTO"),
+        kube_sistema=argumentos.kube_incluir_sistema,
+    )
     parar = threading.Event()
     # systemd detiene los servicios con SIGTERM; Ctrl+C envía SIGINT
     for senal in (signal.SIGINT, signal.SIGTERM):
@@ -814,6 +826,13 @@ def main() -> int:
                         help="no envía la lista de servicios ni ejecuta comprobaciones (o variable SMI_SIN_SERVICIOS=1)")
     parser.add_argument("--sin-docker", action="store_true",
                         help="no incluye los contenedores de Docker en la lista (o variable SMI_SIN_DOCKER=1)")
+    parser.add_argument("--kubernetes", action="store_true",
+                        help="informa también de los workloads del clúster con kubectl (o variable SMI_KUBERNETES=1); "
+                             "actívalo en un solo agente por clúster")
+    parser.add_argument("--kube-contexto", metavar="CONTEXTO",
+                        help="contexto del kubeconfig que se usa (o variable SMI_KUBE_CONTEXTO)")
+    parser.add_argument("--kube-incluir-sistema", action="store_true",
+                        help="incluye los espacios kube-system, kube-public y kube-node-lease")
     argumentos = parser.parse_args()
 
     if argumentos.sin_interfaz:

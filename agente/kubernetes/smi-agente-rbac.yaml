@@ -1,0 +1,73 @@
+# Permisos mínimos para que el agente de SMI informe de un clúster de Kubernetes.
+#
+#   kubectl apply -f smi-agente-rbac.yaml
+#
+# - smi-agente-lectura: lo imprescindible para vigilar (listar workloads y pods).
+# - smi-agente-acciones: solo si el agente se ejecuta con --permitir-acciones (reiniciar,
+#   parar y arrancar desde el panel). Si no se quieren acciones, borra los dos últimos bloques.
+#
+# Dentro del clúster, el pod del agente usa la cuenta de servicio "smi-agente" del espacio "smi".
+# Fuera del clúster, crea un kubeconfig con un token de esta cuenta:
+#   kubectl -n smi create token smi-agente --duration=8760h
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: smi
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: smi-agente
+  namespace: smi
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: smi-agente-lectura
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: smi-agente-lectura
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: smi-agente-lectura
+subjects:
+  - kind: ServiceAccount
+    name: smi-agente
+    namespace: smi
+---
+# Acciones: "rollout restart" y las anotaciones modifican el workload (patch); parar y arrancar
+# cambian el número de réplicas (subrecurso scale)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: smi-agente-acciones
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["patch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale", "statefulsets/scale"]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: smi-agente-acciones
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: smi-agente-acciones
+subjects:
+  - kind: ServiceAccount
+    name: smi-agente
+    namespace: smi

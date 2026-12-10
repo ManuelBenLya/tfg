@@ -106,3 +106,16 @@ def test_sin_docker_no_se_leen_contenedores(agente):
     agente.docker = False
     informar(agente)
     assert informar(agente)["origenes"] == ["sistema"]
+
+
+def test_kubernetes_solo_si_se_activa(agente, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(modulo.cluster, "leer", lambda contexto, sistema: llamadas.append((contexto, sistema)) or [
+        {"origen": "kubernetes", "nombre": "tienda/deployment/web", "estado": "activo", "_kube": {}}])
+    informar(agente)
+    assert "kubernetes" not in informar(agente)["origenes"]
+    agente.kubernetes, agente.kube_contexto = True, "k3d-smi"
+    cuerpo = informar(agente)
+    assert cuerpo["origenes"] == ["sistema", "docker", "kubernetes"]
+    assert llamadas == [("k3d-smi", False)]
+    assert {"origen": "kubernetes", "nombre": "tienda/deployment/web", "estado": "activo"} in cuerpo["servicios"]
