@@ -28,6 +28,13 @@ pega la URL y el token, y el agente empieza a enviar. En el menú del icono pued
 - **Empezar a recoger al abrir el agente** (activado por defecto).
 - **Abrir el agente al iniciar sesión**: crea `~/.config/autostart/smi-agente.desktop` en Linux o
   una entrada en `HKCU\...\Run` en Windows.
+- **Enviar la lista de servicios** e **Incluir los contenedores de Docker** (activados por defecto).
+- **Permitir acciones desde el panel** (desactivado por defecto; ver sección 6).
+
+Cerrar el historial o la configuración (con Esc o con la X) no cierra el agente: sigue en la bandeja
+hasta que eliges **Salir**. Las opciones de la tabla de la sección 3 también valen con la bandeja, por
+ejemplo `python agente.py --permitir-acciones`: se aplican a esa ejecución, sin cambiar lo guardado en
+el menú. `--url` y `--token` solo se usan con `--sin-interfaz`.
 
 En Linux el token se guarda en `~/.config/MiTFG/AgenteMonitorizacion.conf` con permisos `600`.
 
@@ -139,6 +146,11 @@ el agente solo envía los servicios del sistema.
 Con `--permitir-acciones` (o la opción del menú de la bandeja, que pide confirmación), los
 administradores pueden reiniciar, parar y arrancar desde el panel los servicios **vigilados** de este
 equipo. **Están desactivadas por defecto.**
+
+El agente anuncia qué acciones admite cada servicio dentro de su lista de servicios, así que también
+tiene que estar activado **Enviar la lista de servicios** (sin `--sin-servicios`). Al permitir las
+acciones desde el menú se activa también ese envío; si después lo desactivas, el agente avisa en el
+historial. Para actuar sobre contenedores, deja marcado **Incluir los contenedores de Docker**.
 
 El agente nunca abre puertos ni escucha conexiones: las órdenes viajan en la respuesta a su envío de
 métricas (cada 5 s), así que funciona detrás de NAT o de un cortafuegos. Las ejecuta en un hilo aparte y

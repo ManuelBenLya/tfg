@@ -634,6 +634,22 @@ def _credenciales_guardadas() -> tuple[str, str]:
     return str(ajustes.value("api_url", "") or ""), str(ajustes.value("token", "") or "")
 
 
+def _activada(variable: str) -> bool:
+    return os.environ.get(variable, "").lower() in ("1", "true", "si", "sí")
+
+
+def opciones_de_arranque(argumentos) -> dict:
+    """Opciones indicadas al arrancar (argumentos o variables de entorno). Valen con y sin interfaz."""
+    return {
+        "sin_servicios": argumentos.sin_servicios or _activada("SMI_SIN_SERVICIOS"),
+        "sin_docker": argumentos.sin_docker or _activada("SMI_SIN_DOCKER"),
+        "kubernetes": argumentos.kubernetes or _activada("SMI_KUBERNETES"),
+        "kube_contexto": argumentos.kube_contexto or os.environ.get("SMI_KUBE_CONTEXTO") or None,
+        "kube_sistema": argumentos.kube_incluir_sistema,
+        "permitir_acciones": argumentos.permitir_acciones or _activada("SMI_PERMITIR_ACCIONES"),
+    }
+
+
 def ejecutar_sin_interfaz(argumentos) -> int:
     def registrar(mensaje: str):
         print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {mensaje}", flush=True)
@@ -647,15 +663,11 @@ def ejecutar_sin_interfaz(argumentos) -> int:
         registrar("Faltan la URL o el token: usa --url y --token, o SMI_API_URL y SMI_TOKEN.")
         return 2
 
-    activada = lambda variable: os.environ.get(variable, "").lower() in ("1", "true", "si", "sí")
-    sin_servicios = argumentos.sin_servicios or activada("SMI_SIN_SERVICIOS")
-    sin_docker = argumentos.sin_docker or activada("SMI_SIN_DOCKER")
+    opciones = opciones_de_arranque(argumentos)
     agente = Agente(
-        url, token, registrar, enviar_servicios=not sin_servicios, docker=not sin_docker,
-        kubernetes=argumentos.kubernetes or activada("SMI_KUBERNETES"),
-        kube_contexto=argumentos.kube_contexto or os.environ.get("SMI_KUBE_CONTEXTO"),
-        kube_sistema=argumentos.kube_incluir_sistema,
-        permitir_acciones=argumentos.permitir_acciones or activada("SMI_PERMITIR_ACCIONES"),
+        url, token, registrar, enviar_servicios=not opciones["sin_servicios"], docker=not opciones["sin_docker"],
+        kubernetes=opciones["kubernetes"], kube_contexto=opciones["kube_contexto"],
+        kube_sistema=opciones["kube_sistema"], permitir_acciones=opciones["permitir_acciones"],
     )
     parar = threading.Event()
     # systemd detiene los servicios con SIGTERM; Ctrl+C envía SIGINT
@@ -665,6 +677,8 @@ def ejecutar_sin_interfaz(argumentos) -> int:
     registrar(f"{NOMBRE} sin interfaz. Enviando a {normalizar_url(url)} cada {INTERVALO_SEGUNDOS} s.")
     if agente.permitir_acciones:
         registrar(aviso_acciones())
+        if not agente.enviar_servicios:
+            registrar("Con --sin-servicios el agente no anuncia servicios: el panel no podrá actuar sobre ninguno.")
     agente.bucle(parar)
     registrar("Agente detenido.")
     return 0
@@ -674,9 +688,9 @@ def ejecutar_sin_interfaz(argumentos) -> int:
 # Modo con interfaz (bandeja del sistema)
 # --------------------------------------------------------------------------------------
 
-def ejecutar_con_interfaz() -> int:
+def ejecutar_con_interfaz(argumentos) -> int:
     # Importación diferida: el modo sin interfaz no necesita PyQt6
-    from PyQt6.QtCore import QSettings, QThread, pyqtSignal
+    from PyQt6.QtCore import QSettings, Qt, QThread, pyqtSignal
     from PyQt6.QtGui import QAction
     from PyQt6.QtWidgets import (QApplication, QDialog, QFormLayout, QLabel, QLineEdit, QListWidget, QMenu,
                                  QMessageBox, QPushButton, QStyle, QSystemTrayIcon, QVBoxLayout)
@@ -759,6 +773,15 @@ def ejecutar_con_interfaz() -> int:
             )
             layout.addWidget(self.lista)
             self.setLayout(layout)
+            # Sin bandeja del sistema el historial es la ventana principal: cerrarlo cierra el agente
+            self.principal = False
+
+        def keyPressEvent(self, evento):
+            # Siendo la ventana principal, un Esc por descuido no debe cerrar el agente (sí la X de la ventana)
+            if self.principal and evento.key() == Qt.Key.Key_Escape:
+                evento.accept()
+                return
+            super().keyPressEvent(evento)
 
         def agregar(self, mensaje: str):
             self.lista.insertItem(0, f"[{datetime.now():%H:%M:%S}] {mensaje}")
@@ -782,18 +805,29 @@ def ejecutar_con_interfaz() -> int:
             self.agente.bucle(self.parar, self.pausado)
 
     class AplicacionBandeja:
-        def __init__(self):
+        def __init__(self, argumentos):
             self.app = QApplication(sys.argv)
             self.app.setApplicationName(NOMBRE)
+            # El agente vive en la bandeja: cerrar una ventana (Esc, la X o «Guardar y Aplicar») no debe
+            # cerrarlo, solo «Salir». Qt lo cierra por defecto al cerrarse la última ventana visible.
+            self.app.setQuitOnLastWindowClosed(False)
             self.ajustes = QSettings(ORGANIZACION_QSETTINGS, APLICACION_QSETTINGS)
             proteger_fichero_ajustes(self.ajustes)
 
+            # Las opciones de arranque (--permitir-acciones, --sin-docker...) se aplican a esta ejecución
+            # por encima de lo guardado; el menú las muestra y sus cambios sí se guardan
+            opciones = opciones_de_arranque(argumentos)
             self.agente = Agente(
                 str(self.ajustes.value("api_url", "") or ""),
                 str(self.ajustes.value("token", "") or ""),
-                enviar_servicios=self.ajustes.value("enviar_servicios", True, type=bool),
-                docker=self.ajustes.value("enviar_docker", True, type=bool),
-                permitir_acciones=self.ajustes.value("permitir_acciones", False, type=bool),
+                enviar_servicios=self.ajustes.value("enviar_servicios", True, type=bool)
+                and not opciones["sin_servicios"],
+                docker=self.ajustes.value("enviar_docker", True, type=bool) and not opciones["sin_docker"],
+                kubernetes=opciones["kubernetes"], kube_contexto=opciones["kube_contexto"],
+                kube_sistema=opciones["kube_sistema"],
+                # Arrancar con --permitir-acciones es un consentimiento expreso, como la opción del menú
+                permitir_acciones=self.ajustes.value("permitir_acciones", False, type=bool)
+                or opciones["permitir_acciones"],
             )
             self.hilo = HiloRecolector(self.agente)
             self.recolectando = False
@@ -828,8 +862,8 @@ def ejecutar_con_interfaz() -> int:
             accion("Empezar a recoger al abrir el agente", self.cambiar_auto_iniciar, True,
                    self.ajustes.value("auto_iniciar", True, type=bool))
             accion("Abrir el agente al iniciar sesión", self.cambiar_arranque, True, arranque_activado())
-            accion("Enviar la lista de servicios", self.cambiar_enviar_servicios, True,
-                   self.agente.enviar_servicios)
+            self.accion_servicios = accion("Enviar la lista de servicios", self.cambiar_enviar_servicios, True,
+                                           self.agente.enviar_servicios)
             accion("Incluir los contenedores de Docker", self.cambiar_docker, True, self.agente.docker)
             self.accion_acciones = accion("Permitir acciones desde el panel (reiniciar, parar, arrancar)",
                                           self.cambiar_permitir_acciones, True, self.agente.permitir_acciones)
@@ -843,8 +877,16 @@ def ejecutar_con_interfaz() -> int:
             else:
                 # Sin bandeja del sistema (algunos escritorios Wayland): el historial hace de ventana principal
                 self.app.setQuitOnLastWindowClosed(True)
+                self.ventana_historial.principal = True
                 self.mostrar_historial()
                 self.ventana_historial.agregar("No hay bandeja del sistema: cierra esta ventana para salir del agente.")
+
+            if self.agente.permitir_acciones:
+                self.ventana_historial.agregar(aviso_acciones())
+                self.avisar_acciones_sin_servicios()
+            if argumentos.url or argumentos.token:
+                self.ventana_historial.agregar(
+                    "--url y --token solo se usan con --sin-interfaz: con la bandeja se usan los de «Configurar Agente».")
 
             if not self.agente.configurado:
                 self.mostrar_config()
@@ -886,6 +928,19 @@ def ejecutar_con_interfaz() -> int:
         def cambiar_enviar_servicios(self, activo: bool):
             self.ajustes.setValue("enviar_servicios", activo)
             self.agente.enviar_servicios = activo
+            self.agente._proximo_informe_servicios = 0.0  # Al activarlo, el panel recibe la lista enseguida
+            if not activo:
+                self.avisar_acciones_sin_servicios()
+
+        def avisar_acciones_sin_servicios(self):
+            """Las acciones se anuncian en la lista de servicios: sin ella, el panel no puede pedir ninguna."""
+            if not (self.agente.permitir_acciones and not self.agente.enviar_servicios):
+                return
+            texto = ("Las acciones remotas necesitan «Enviar la lista de servicios»: actívalo en el menú del "
+                     "agente o el panel no podrá reiniciar, parar ni arrancar nada.")
+            self.ventana_historial.agregar(texto)
+            if self.icono.isVisible():
+                self.icono.showMessage(NOMBRE, texto, QSystemTrayIcon.MessageIcon.Warning)
 
         def cambiar_docker(self, activo: bool):
             self.ajustes.setValue("enviar_docker", activo)
@@ -894,16 +949,18 @@ def ejecutar_con_interfaz() -> int:
 
         def cambiar_permitir_acciones(self, activo: bool):
             if activo:
-                respuesta = QMessageBox.question(
-                    None, NOMBRE,
-                    "Los administradores de tu empresa podrán reiniciar, parar y arrancar desde el panel los "
-                    "servicios vigilados de este equipo. Cada acción queda registrada.\n\n¿Activar las acciones remotas?",
-                )
+                texto = ("Los administradores de tu empresa podrán reiniciar, parar y arrancar desde el panel los "
+                         "servicios vigilados de este equipo. Cada acción queda registrada.")
+                if not self.agente.enviar_servicios:
+                    texto += "\n\nPara ello se activará también «Enviar la lista de servicios»."
+                respuesta = QMessageBox.question(None, NOMBRE, texto + "\n\n¿Activar las acciones remotas?")
                 if respuesta != QMessageBox.StandardButton.Yes:
                     self.accion_acciones.blockSignals(True)
                     self.accion_acciones.setChecked(False)
                     self.accion_acciones.blockSignals(False)
                     return
+                if not self.agente.enviar_servicios:
+                    self.accion_servicios.setChecked(True)  # Llama a cambiar_enviar_servicios y lo guarda
             self.ajustes.setValue("permitir_acciones", activo)
             self.agente.permitir_acciones = activo
             self.agente._proximo_informe_servicios = 0.0
@@ -930,10 +987,10 @@ def ejecutar_con_interfaz() -> int:
         def ejecutar(self) -> int:
             return self.app.exec()
 
-    return AplicacionBandeja().ejecutar()
+    return AplicacionBandeja(argumentos).ejecutar()
 
 
-def main() -> int:
+def crear_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=f"{NOMBRE}: envía las métricas de este equipo al backend de SMI.")
     parser.add_argument("--sin-interfaz", action="store_true", help="ejecuta sin bandeja del sistema (servidores, systemd)")
     parser.add_argument("--url", help="URL de la API (o variable SMI_API_URL)")
@@ -952,11 +1009,15 @@ def main() -> int:
     parser.add_argument("--permitir-acciones", action="store_true",
                         help="permite reiniciar, parar y arrancar servicios vigilados desde el panel "
                              "(o variable SMI_PERMITIR_ACCIONES=1). Desactivado por defecto")
-    argumentos = parser.parse_args()
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    argumentos = crear_parser().parse_args(argv)
     if argumentos.sin_interfaz:
         return ejecutar_sin_interfaz(argumentos)
-    return ejecutar_con_interfaz()
+    # Las opciones también valen con la bandeja (antes se ignoraban sin avisar)
+    return ejecutar_con_interfaz(argumentos)
 
 
 if __name__ == "__main__":

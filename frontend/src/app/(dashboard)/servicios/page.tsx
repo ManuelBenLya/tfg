@@ -154,10 +154,11 @@ function CeldaAcciones({ servicio, ultima, ahora, onPedir }: {
         </div>
       ) : (
         <span
-          className="text-xs text-light"
+          className="cursor-help text-xs text-light"
           title={servicio.origen === 'http'
             ? 'Las comprobaciones HTTP solo se vigilan'
-            : 'El agente no permite acciones sobre este servicio (se activan con --permitir-acciones)'}
+            : 'El agente de este servidor no ofrece acciones: actívalas en su menú («Permitir acciones desde el panel») '
+              + 'o arráncalo con --permitir-acciones, con «Enviar la lista de servicios» activado'}
         >
           —
         </span>
@@ -353,8 +354,9 @@ export default function ServiciosPage() {
           <div className="aviso-error">{extraerMensajeError(acciones.error, 'No se pudo cargar el historial.')}</div>
         ) : historialVisible.length === 0 ? (
           <SinDatos alto="h-24">
-            Aún no se ha pedido ninguna acción. Para poder reiniciar, parar o arrancar servicios, el agente del servidor
-            debe ejecutarse con --permitir-acciones.
+            Aún no se ha pedido ninguna acción. Para poder reiniciar, parar o arrancar servicios, activa en el agente del
+            servidor «Permitir acciones desde el panel» (o arráncalo con --permitir-acciones) y deja marcado «Enviar la
+            lista de servicios».
           </SinDatos>
         ) : (
           <div className="-mx-4 -mb-4 overflow-x-auto">

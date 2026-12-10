@@ -89,8 +89,9 @@ def crear(db: Session, servidor: Servidor, usuario: Usuario, datos: AccionCrear)
     if datos.accion not in anunciadas:
         raise HTTPException(
             status_code=400,
-            detail="El agente de este servidor no permite esa acción sobre este servicio "
-                   "(hay que ejecutarlo con --permitir-acciones y con permisos suficientes).",
+            detail="El agente de este servidor no permite esa acción sobre este servicio: activa «Permitir "
+                   "acciones desde el panel» en su menú (o arráncalo con --permitir-acciones) y comprueba que "
+                   "tiene permisos suficientes.",
         )
 
     caducar(db, [servidor.id])

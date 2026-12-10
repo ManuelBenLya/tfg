@@ -120,7 +120,7 @@ export interface ServicioVigilado {
   estado: EstadoServicio | null; // null: el agente aún no ha informado
   arranque: Arranque | null;
   detalle: DetalleServicio | null;
-  acciones: AccionServicio[]; // Las que el agente admite ahora (vacío si no tiene --permitir-acciones)
+  acciones: AccionServicio[]; // Las que el agente admite ahora (vacío si no tiene las acciones permitidas)
   actualizado: string | null;
   cambio_estado: string | null;
 }
