@@ -57,15 +57,16 @@ jobs:
         run: npm run build
 
   agente:
-    name: Agente (sintaxis)
+    name: Agente (pruebas)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Comprobar que compila y arranca la ayuda sin PyQt6
-        run: |
-          pip install psutil requests
-          python -m py_compile agente/agente.py
-          python agente/agente.py --help
+      - name: Instalar dependencias (sin PyQt6)
+        run: pip install psutil requests pytest
+      - name: Arranca la ayuda sin PyQt6
+        run: python agente/agente.py --help
+      - name: Pruebas
+        run: pytest -q agente/test

@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
+from app.crud import comprobacion as crud_comprobacion
 from app.crud import servicio as crud_servicio
 from app.crud import servidor as crud_servidor
 from app.db.database import get_db
@@ -21,7 +22,7 @@ from app.schemas.servidor import (
     TokenRegeneradoResponse,
     UmbralesUpdate,
 )
-from app.schemas.servicio import ServiciosServidorResponse, VigiladosUpdate
+from app.schemas.servicio import ComprobacionCrear, ComprobacionResponse, ServiciosServidorResponse, VigiladosUpdate
 from app.services.pdf_generator import crear_reporte_pdf
 
 
@@ -204,7 +205,44 @@ def actualizar_servicios_vigilados(
     servidor: Servidor = Depends(get_servidor_admin),
 ):
     """Sustituye la lista de servicios vigilados del servidor (solo administradores)."""
-    return crud_servicio.actualizar_vigilados(db, servidor, datos.nombres)
+    return crud_servicio.actualizar_vigilados(db, servidor, datos.servicios)
+
+
+# -------------------------------------------------------------------
+# COMPROBACIONES HTTP
+# -------------------------------------------------------------------
+@router.get("/{servidor_id}/comprobaciones", response_model=list[ComprobacionResponse])
+def listar_comprobaciones(servidor: Servidor = Depends(get_servidor_permitido)):
+    return servidor.comprobaciones_http
+
+
+@router.post("/{servidor_id}/comprobaciones", response_model=ComprobacionResponse, status_code=status.HTTP_201_CREATED)
+def crear_comprobacion(
+    datos: ComprobacionCrear,
+    db: Session = Depends(get_db),
+    servidor: Servidor = Depends(get_servidor_admin),
+):
+    """Crea una comprobación HTTP; queda vigilada y el agente la ejecuta desde el próximo minuto."""
+    return crud_comprobacion.crear(db, servidor, datos)
+
+
+@router.put("/{servidor_id}/comprobaciones/{comprobacion_id}", response_model=ComprobacionResponse)
+def actualizar_comprobacion(
+    comprobacion_id: int,
+    datos: ComprobacionCrear,
+    db: Session = Depends(get_db),
+    servidor: Servidor = Depends(get_servidor_admin),
+):
+    return crud_comprobacion.actualizar(db, servidor, comprobacion_id, datos)
+
+
+@router.delete("/{servidor_id}/comprobaciones/{comprobacion_id}", status_code=status.HTTP_204_NO_CONTENT)
+def borrar_comprobacion(
+    comprobacion_id: int,
+    db: Session = Depends(get_db),
+    servidor: Servidor = Depends(get_servidor_admin),
+):
+    crud_comprobacion.borrar(db, servidor, comprobacion_id)
 
 
 # -------------------------------------------------------------------

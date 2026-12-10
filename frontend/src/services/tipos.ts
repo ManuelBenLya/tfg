@@ -89,16 +89,24 @@ export interface Mensaje {
   mensaje: string;
 }
 
-// Servicios del sistema (systemd o servicios de Windows) que informa el agente
+// Servicios que informa el agente: del sistema (systemd o Windows), contenedores de Docker,
+// workloads de Kubernetes y comprobaciones HTTP definidas en el panel
+export type Origen = 'sistema' | 'docker' | 'kubernetes' | 'http';
 export type EstadoServicio =
-  | 'activo' | 'detenido' | 'fallido' | 'iniciando' | 'deteniendo' | 'recargando' | 'pausado' | 'no_encontrado';
+  | 'activo' | 'degradado' | 'detenido' | 'fallido' | 'iniciando' | 'deteniendo' | 'recargando' | 'pausado' | 'no_encontrado';
 export type Arranque = 'automatico' | 'manual' | 'deshabilitado';
+export type AccionServicio = 'reiniciar' | 'parar' | 'arrancar';
+/** Datos informativos del último informe: imagen, réplicas, reinicios, código HTTP, latencia... */
+export type DetalleServicio = Record<string, string | number | boolean | null>;
 
 export interface ServicioDisponible {
+  origen: Origen;
   nombre: string;
   descripcion: string | null;
   estado: EstadoServicio;
   arranque: Arranque | null;
+  detalle: DetalleServicio | null;
+  acciones: AccionServicio[];
   vigilado: boolean;
 }
 
@@ -106,12 +114,31 @@ export interface ServicioVigilado {
   id: number;
   servidor_id: string;
   servidor_nombre: string;
+  origen: Origen;
   nombre: string;
   descripcion: string | null;
   estado: EstadoServicio | null; // null: el agente aún no ha informado
   arranque: Arranque | null;
+  detalle: DetalleServicio | null;
   actualizado: string | null;
   cambio_estado: string | null;
+}
+
+export interface ServicioRef {
+  origen: Origen;
+  nombre: string;
+}
+
+export interface DatosComprobacion {
+  nombre: string;
+  url: string;
+  codigo_esperado: number | null; // null: vale cualquier 2xx o 3xx
+  latencia_max_ms: number | null; // null: sin límite
+}
+
+export interface ComprobacionHttp extends DatosComprobacion {
+  id: number;
+  servidor_id: string;
 }
 
 export interface ServiciosServidor {

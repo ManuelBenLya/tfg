@@ -1,22 +1,24 @@
 """
-Servicios del sistema (unidades de systemd o servicios de Windows).
+Servicios de un servidor: del sistema (systemd o Windows), contenedores de Docker, workloads de
+Kubernetes y comprobaciones HTTP. Cada uno se identifica por su origen y su nombre.
 
-El agente envía cada minuto la lista completa de servicios del equipo. De esa lista se guarda
-solo la foto más reciente (para poder elegir qué vigilar) y se actualiza el estado de los
-servicios vigilados. Cuando uno vigilado PASA a fallido, detenido o deja de existir se crea
-una alerta; mientras siga así no se repite.
+El agente envía cada minuto la lista completa. De esa lista se guarda solo la foto más reciente
+(para poder elegir qué vigilar) y se actualiza el estado de los servicios vigilados. Cuando uno
+vigilado PASA a un estado con problemas se crea una alerta; mientras siga así no se repite.
 """
 from datetime import timedelta
-from typing import Optional
+from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
 
 from app.core.tiempo import a_utc, a_utc_sin_zona, ahora_utc
 from app.crud.servidor import query_servidores_visibles
 from app.models.models import Alerta, ServicioVigilado, Servidor, Usuario
-from app.schemas.servicio import ServicioReportado
+from app.schemas.servicio import ServicioRef, ServicioReportado
 
-ESTADOS_PROBLEMA = {"fallido", "detenido", "no_encontrado"}
+ESTADOS_PROBLEMA = {"fallido", "degradado", "detenido", "no_encontrado"}
+# Dentro de los problemas, "degradado" es el leve: pasar de degradado a caído también avisa
+ESTADOS_GRAVES = ESTADOS_PROBLEMA - {"degradado"}
 ESTADOS_TRANSICION = {"iniciando", "deteniendo", "recargando", "pausado"}
 
 # Un servicio que se reinicia en bucle no debe generar una alerta por minuto
@@ -25,13 +27,25 @@ VENTANA_DEBOUNCE = timedelta(minutes=15)
 PREFIJO_ALERTA = "Servicio vigilado"
 DESCRIPCION_ESTADO = {
     "fallido": "ha fallado",
+    "degradado": "está degradado",
     "detenido": "se ha detenido",
     "no_encontrado": "ya no existe en el servidor",
 }
 
+Clave = tuple[str, str]  # (origen, nombre)
 
-def mensaje_alerta(nombre: str, estado: str, anterior: Optional[str]) -> str:
-    mensaje = f"{PREFIJO_ALERTA} {nombre} {DESCRIPCION_ESTADO[estado]}"
+
+def clave(origen: Optional[str], nombre: str) -> Clave:
+    return (origen or "sistema", nombre)
+
+
+def etiqueta(origen: str, nombre: str) -> str:
+    """Nombre en los mensajes. Los del sistema van sin prefijo, como antes de existir los orígenes."""
+    return nombre if origen == "sistema" else f"[{origen}] {nombre}"
+
+
+def mensaje_alerta(origen: str, nombre: str, estado: str, anterior: Optional[str]) -> str:
+    mensaje = f"{PREFIJO_ALERTA} {etiqueta(origen, nombre)} {DESCRIPCION_ESTADO[estado]}"
     if anterior:
         mensaje += f" (antes: {anterior})"
     return mensaje
@@ -39,64 +53,98 @@ def mensaje_alerta(nombre: str, estado: str, anterior: Optional[str]) -> str:
 
 def _prioridad(estado: Optional[str]) -> int:
     """Orden de los listados: primero lo que requiere atención."""
-    if estado in ESTADOS_PROBLEMA:
+    if estado in ESTADOS_GRAVES:
         return 0
-    if estado in ESTADOS_TRANSICION:
+    if estado == "degradado":
         return 1
-    if estado is None:
+    if estado in ESTADOS_TRANSICION:
         return 2
-    return 3
+    if estado is None:
+        return 3
+    return 4
 
 
 def _ordenar(vigilados: list[ServicioVigilado]) -> list[ServicioVigilado]:
-    return sorted(vigilados, key=lambda v: (_prioridad(v.estado), v.servidor.nombre.lower(), v.nombre.lower()))
+    return sorted(vigilados, key=lambda v: (_prioridad(v.estado), v.servidor.nombre.lower(), v.origen, v.nombre.lower()))
 
 
-def _alerta_reciente(db: Session, servidor_id, nombre: str) -> bool:
+def _alerta_reciente(db: Session, servidor_id, origen: str, nombre: str, estado: str) -> bool:
+    """¿Se avisó ya de este mismo problema de este servicio hace poco?"""
+    inicio = f"{PREFIJO_ALERTA} {etiqueta(origen, nombre)} {DESCRIPCION_ESTADO[estado]}"
     ultima = (
         db.query(Alerta)
         .filter(
             Alerta.servidor_id == servidor_id,
-            # autoescape: los nombres de servicio pueden contener "_" o "%" (comodines de LIKE)
-            Alerta.mensaje.startswith(f"{PREFIJO_ALERTA} {nombre} ", autoescape=True),
+            # autoescape: los nombres pueden contener "_" o "%" (comodines de LIKE)
+            Alerta.mensaje.startswith(inicio, autoescape=True),
         )
         .order_by(Alerta.tiempo.desc())
         .first()
     )
     if not ultima or ultima.tiempo is None:
         return False
+    # El mensaje completo es "<inicio>" o "<inicio> (antes: ...)"
+    if ultima.mensaje != inicio and not ultima.mensaje.startswith(inicio + " ("):
+        return False
     return ahora_utc() - a_utc(ultima.tiempo) < VENTANA_DEBOUNCE
 
 
-def registrar_informe(db: Session, servidor: Servidor, servicios: list[ServicioReportado]) -> list[str]:
+def _empeora(estado: str, anterior: Optional[str]) -> bool:
+    if estado not in ESTADOS_PROBLEMA:
+        return False
+    return anterior not in ESTADOS_PROBLEMA or (anterior == "degradado" and estado in ESTADOS_GRAVES)
+
+
+def _foto(servidor: Servidor) -> dict[Clave, dict]:
+    return {clave(s.get("origen"), s["nombre"]): s for s in (servidor.servicios_json or [])}
+
+
+def registrar_informe(
+    db: Session, servidor: Servidor, servicios: list[ServicioReportado], origenes: Iterable[str] = ("sistema",)
+) -> list[str]:
     """Guarda el informe del agente y devuelve los mensajes de las alertas nuevas."""
     ahora = a_utc_sin_zona(ahora_utc())
-    informados = {s.nombre: s for s in servicios}
+    origenes = set(origenes) | {s.origen for s in servicios}
+    informados = {clave(s.origen, s.nombre): s for s in servicios}
 
-    servidor.servicios_json = [s.model_dump() for s in sorted(servicios, key=lambda s: s.nombre.lower())]
+    # La foto conserva lo de los orígenes que el agente no ha podido leer esta vez
+    conservados = [s for s in (servidor.servicios_json or []) if (s.get("origen") or "sistema") not in origenes]
+    nuevos = [s.model_dump() for s in servicios]
+    servidor.servicios_json = sorted(conservados + nuevos, key=lambda s: ((s.get("origen") or "sistema"), s["nombre"].lower()))
     servidor.servicios_actualizado = ahora
 
-    nuevas = []
+    alertas = []
     for vigilado in servidor.servicios_vigilados:
-        informado = informados.get(vigilado.nombre)
-        estado = informado.estado if informado else "no_encontrado"
+        if vigilado.origen not in origenes:
+            continue  # Sin datos de ese origen en este informe: se mantiene el último estado
+        informado = informados.get(clave(vigilado.origen, vigilado.nombre))
         if informado:
+            estado = informado.estado
             vigilado.descripcion = informado.descripcion
             vigilado.arranque = informado.arranque
+            vigilado.detalle = informado.detalle
+        elif vigilado.origen == "http":
+            # Las comprobaciones las define el panel: si falta, es que el agente aún no la ha recibido
+            continue
+        else:
+            estado = "no_encontrado"
 
         anterior = vigilado.estado
         if estado != anterior:
             vigilado.cambio_estado = ahora
-            empeora = estado in ESTADOS_PROBLEMA and anterior not in ESTADOS_PROBLEMA
-            if empeora and not _alerta_reciente(db, servidor.id, vigilado.nombre):
-                nuevas.append(Alerta(servidor_id=servidor.id, mensaje=mensaje_alerta(vigilado.nombre, estado, anterior), leida=False))
+            if _empeora(estado, anterior) and not _alerta_reciente(db, servidor.id, vigilado.origen, vigilado.nombre, estado):
+                alertas.append(Alerta(
+                    servidor_id=servidor.id,
+                    mensaje=mensaje_alerta(vigilado.origen, vigilado.nombre, estado, anterior),
+                    leida=False,
+                ))
         vigilado.estado = estado
         vigilado.actualizado = ahora
 
-    if nuevas:
-        db.add_all(nuevas)
+    if alertas:
+        db.add_all(alertas)
     db.commit()
-    return [alerta.mensaje for alerta in nuevas]
+    return [alerta.mensaje for alerta in alertas]
 
 
 def _respuesta_vigilado(vigilado: ServicioVigilado) -> dict:
@@ -104,10 +152,12 @@ def _respuesta_vigilado(vigilado: ServicioVigilado) -> dict:
         "id": vigilado.id,
         "servidor_id": vigilado.servidor_id,
         "servidor_nombre": vigilado.servidor.nombre,
+        "origen": vigilado.origen,
         "nombre": vigilado.nombre,
         "descripcion": vigilado.descripcion,
         "estado": vigilado.estado,
         "arranque": vigilado.arranque,
+        "detalle": vigilado.detalle,
         "actualizado": vigilado.actualizado,
         "cambio_estado": vigilado.cambio_estado,
     }
@@ -116,9 +166,10 @@ def _respuesta_vigilado(vigilado: ServicioVigilado) -> dict:
 def servicios_de_servidor(servidor: Servidor) -> dict:
     """Lista completa del último informe (marcando los vigilados) y los vigilados con su estado."""
     vigilados = _ordenar(list(servidor.servicios_vigilados))
-    nombres_vigilados = {v.nombre for v in vigilados}
+    claves_vigiladas = {clave(v.origen, v.nombre) for v in vigilados}
     disponibles = [
-        {**servicio, "vigilado": servicio["nombre"] in nombres_vigilados}
+        {**servicio, "origen": servicio.get("origen") or "sistema",
+         "vigilado": clave(servicio.get("origen"), servicio["nombre"]) in claves_vigiladas}
         for servicio in (servidor.servicios_json or [])
     ]
     return {
@@ -128,33 +179,51 @@ def servicios_de_servidor(servidor: Servidor) -> dict:
     }
 
 
-def actualizar_vigilados(db: Session, servidor: Servidor, nombres: list[str]) -> dict:
+def _nuevo_vigilado(servidor: Servidor, origen: str, nombre: str) -> ServicioVigilado:
+    """Vigilado que toma el estado de la última foto del agente (sin alerta: ya se ve al elegirlo)."""
+    servicio = _foto(servidor).get(clave(origen, nombre))
+    return ServicioVigilado(
+        servidor_id=servidor.id,
+        origen=origen,
+        nombre=nombre,
+        descripcion=servicio.get("descripcion") if servicio else None,
+        estado=servicio["estado"] if servicio else None,
+        arranque=servicio.get("arranque") if servicio else None,
+        detalle=servicio.get("detalle") if servicio else None,
+        actualizado=servidor.servicios_actualizado if servicio else None,
+    )
+
+
+def actualizar_vigilados(db: Session, servidor: Servidor, refs: list[ServicioRef]) -> dict:
     """
-    Sustituye la lista de servicios vigilados. Los que ya se vigilaban conservan su historial
-    de estado; los nuevos toman el estado de la última foto del agente (sin generar alerta: el
-    administrador ya ve su estado al elegirlos).
+    Sustituye la lista de servicios vigilados del sistema, Docker y Kubernetes. Los que ya se
+    vigilaban conservan su historial de estado. Las comprobaciones HTTP se vigilan siempre: se
+    quitan borrando la comprobación.
     """
-    actuales = {v.nombre: v for v in servidor.servicios_vigilados}
-    for nombre, vigilado in actuales.items():
-        if nombre not in nombres:
+    pedidas = {clave(r.origen, r.nombre) for r in refs if r.origen != "http"}
+    actuales = {clave(v.origen, v.nombre): v for v in servidor.servicios_vigilados}
+    for (origen, nombre), vigilado in actuales.items():
+        if origen != "http" and (origen, nombre) not in pedidas:
             db.delete(vigilado)
 
-    foto = {s["nombre"]: s for s in (servidor.servicios_json or [])}
-    for nombre in nombres:
-        if nombre in actuales:
-            continue
-        servicio = foto.get(nombre)
-        db.add(ServicioVigilado(
-            servidor_id=servidor.id,
-            nombre=nombre,
-            descripcion=servicio.get("descripcion") if servicio else None,
-            estado=servicio["estado"] if servicio else None,
-            arranque=servicio.get("arranque") if servicio else None,
-            actualizado=servidor.servicios_actualizado if servicio else None,
-        ))
+    for origen, nombre in sorted(pedidas - set(actuales)):
+        db.add(_nuevo_vigilado(servidor, origen, nombre))
     db.commit()
     db.refresh(servidor)
     return servicios_de_servidor(servidor)
+
+
+def vigilar(servidor: Servidor, origen: str, nombre: str) -> None:
+    """Añade un vigilado si no existe (sin confirmar la transacción)."""
+    if not any(v.origen == origen and v.nombre == nombre for v in servidor.servicios_vigilados):
+        servidor.servicios_vigilados.append(_nuevo_vigilado(servidor, origen, nombre))
+
+
+def dejar_de_vigilar(servidor: Servidor, origen: str, nombre: str) -> None:
+    """Quita un vigilado (sin confirmar la transacción)."""
+    for vigilado in list(servidor.servicios_vigilados):
+        if vigilado.origen == origen and vigilado.nombre == nombre:
+            servidor.servicios_vigilados.remove(vigilado)
 
 
 def vigilados_visibles(db: Session, usuario: Usuario, servidor_id=None) -> list[dict]:

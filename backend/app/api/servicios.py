@@ -10,7 +10,7 @@ from app.crud import servicio as crud_servicio
 from app.crud.servidor import ids_servidores_visibles
 from app.db.database import get_db
 from app.models.models import Servidor, Usuario
-from app.schemas.servicio import InformeServicios, ServicioVigiladoResponse
+from app.schemas.servicio import ComprobacionAgente, InformeServicios, ServicioVigiladoResponse
 from app.services.alertas_servicios import notificar_alertas_servicios_bg
 
 router = APIRouter(tags=["Servicios"])
@@ -24,13 +24,15 @@ def registrar_servicios(
     db: Session = Depends(get_db),
 ):
     """
-    Recibe del agente la lista completa de servicios del sistema (cada minuto), guarda la
-    foto más reciente y actualiza los servicios vigilados, alertando de los que fallan.
+    Recibe del agente la lista completa de servicios (cada minuto), guarda la foto más reciente
+    y actualiza los servicios vigilados, alertando de los que fallan. En la respuesta van las
+    comprobaciones HTTP que el agente debe ejecutar hasta el próximo informe.
     """
-    mensajes = crud_servicio.registrar_informe(db, servidor, informe.servicios)
+    mensajes = crud_servicio.registrar_informe(db, servidor, informe.servicios, informe.origenes)
     if mensajes:
         background_tasks.add_task(notificar_alertas_servicios_bg, servidor.id, mensajes)
-    return {"status": "ok", "alertas": len(mensajes)}
+    comprobaciones = [ComprobacionAgente.model_validate(c).model_dump() for c in servidor.comprobaciones_http]
+    return {"status": "ok", "alertas": len(mensajes), "comprobaciones": comprobaciones}
 
 
 @router.get("/vigilados", response_model=list[ServicioVigiladoResponse])

@@ -1,4 +1,4 @@
-import type { Arranque, EstadoServicio as TipoEstadoServicio } from '@/services/tipos';
+import type { Arranque, EstadoServicio as TipoEstadoServicio, Origen } from '@/services/tipos';
 
 type Tono = 'ok' | 'warn' | 'danger' | 'neutro';
 
@@ -27,6 +27,7 @@ export function EstadoServidor({ estado }: { estado: string }) {
 
 const SERVICIO: Record<TipoEstadoServicio, { tono: Tono; simbolo: string; texto: string; fuerte?: boolean }> = {
   activo: { tono: 'ok', simbolo: '●', texto: 'Activo' },
+  degradado: { tono: 'warn', simbolo: '◒', texto: 'Degradado', fuerte: true },
   detenido: { tono: 'neutro', simbolo: '○', texto: 'Detenido' },
   fallido: { tono: 'danger', simbolo: '✕', texto: 'Fallido', fuerte: true },
   no_encontrado: { tono: 'danger', simbolo: '?', texto: 'No encontrado', fuerte: true },
@@ -36,7 +37,9 @@ const SERVICIO: Record<TipoEstadoServicio, { tono: Tono; simbolo: string; texto:
   pausado: { tono: 'warn', simbolo: '‖', texto: 'Pausado' },
 };
 
-export const ESTADOS_PROBLEMA: TipoEstadoServicio[] = ['fallido', 'detenido', 'no_encontrado'];
+/** Estados que generan alerta en un servicio vigilado ("degradado" es el leve). */
+export const ESTADOS_PROBLEMA: TipoEstadoServicio[] = ['fallido', 'degradado', 'detenido', 'no_encontrado'];
+export const ESTADOS_GRAVES: TipoEstadoServicio[] = ['fallido', 'detenido', 'no_encontrado'];
 
 /**
  * En la lista general, "detenido" es normal (hay muchos servicios que no se usan) y va en gris.
@@ -45,9 +48,30 @@ export const ESTADOS_PROBLEMA: TipoEstadoServicio[] = ['fallido', 'detenido', 'n
 export function EstadoServicio({ estado, vigilado = false }: { estado: TipoEstadoServicio | null; vigilado?: boolean }) {
   if (!estado) return <Indicador tono="neutro" simbolo="–" texto="Sin datos" />;
   const indicador = SERVICIO[estado];
-  return vigilado && ESTADOS_PROBLEMA.includes(estado)
+  return vigilado && ESTADOS_GRAVES.includes(estado)
     ? <Indicador {...indicador} tono="danger" fuerte />
     : <Indicador {...indicador} />;
+}
+
+export const NOMBRE_ORIGEN: Record<Origen, string> = {
+  sistema: 'Sistema',
+  docker: 'Docker',
+  kubernetes: 'Kubernetes',
+  http: 'HTTP',
+};
+
+const CORTO_ORIGEN: Record<Origen, string> = { sistema: 'SIS', docker: 'DOCKER', kubernetes: 'K8S', http: 'HTTP' };
+
+/** Etiqueta pequeña con la procedencia del servicio. */
+export function EtiquetaOrigen({ origen }: { origen: Origen }) {
+  return (
+    <span
+      title={NOMBRE_ORIGEN[origen]}
+      className="inline-block shrink-0 rounded-sm border border-border px-1 py-px font-mono text-[9.5px] font-semibold uppercase leading-[14px] tracking-[0.06em] text-light"
+    >
+      {CORTO_ORIGEN[origen]}
+    </span>
+  );
 }
 
 export const ETIQUETA_ARRANQUE: Record<Arranque, string> = {

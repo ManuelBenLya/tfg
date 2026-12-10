@@ -93,6 +93,10 @@ class Servidor(Base):
     servicios_vigilados = relationship(
         "ServicioVigilado", back_populates="servidor", cascade="all, delete-orphan", passive_deletes=True
     )
+    comprobaciones_http = relationship(
+        "ComprobacionHttp", back_populates="servidor", cascade="all, delete-orphan", passive_deletes=True,
+        order_by="ComprobacionHttp.nombre",
+    )
 
 
 class MetricaHardware(Base):
@@ -143,21 +147,44 @@ class Alerta(Base):
 
 class ServicioVigilado(Base):
     """
-    Servicio del sistema que un administrador ha decidido vigilar en un servidor. Guarda su
-    último estado conocido; cuando pasa a fallido, detenido o deja de existir se crea una alerta.
+    Servicio que un administrador ha decidido vigilar en un servidor: del sistema, de Docker,
+    de Kubernetes o una comprobación HTTP. Guarda su último estado conocido; cuando pasa a
+    fallido, degradado, detenido o deja de existir se crea una alerta.
     """
     __tablename__ = "servicios_vigilados"
-    __table_args__ = (UniqueConstraint("servidor_id", "nombre", name="uq_servicio_vigilado"),)
+    __table_args__ = (UniqueConstraint("servidor_id", "origen", "nombre", name="uq_servicio_vigilado"),)
 
     id = Column(Integer, primary_key=True)
     servidor_id = Column(UUID(as_uuid=True), ForeignKey("servidores.id", ondelete="CASCADE"), nullable=False, index=True)
+    origen = Column(String(20), nullable=False, default="sistema", server_default="sistema")  # sistema, docker, kubernetes, http
     nombre = Column(String(255), nullable=False)
     descripcion = Column(String(500), nullable=True)
-    # activo, detenido, fallido, iniciando, deteniendo, recargando, pausado o no_encontrado.
+    # activo, degradado, detenido, fallido, iniciando, deteniendo, recargando, pausado o no_encontrado.
     # Nulo hasta que el agente informe por primera vez.
     estado = Column(String(20), nullable=True)
     arranque = Column(String(20), nullable=True)  # automatico, manual o deshabilitado
+    detalle = Column(JSON, nullable=True)  # imagen, réplicas, reinicios, código HTTP... (último informe)
     actualizado = Column(DateTime, nullable=True)  # último informe del agente (UTC sin zona)
     cambio_estado = Column(DateTime, nullable=True)  # desde cuándo está en el estado actual
 
     servidor = relationship("Servidor", back_populates="servicios_vigilados")
+
+
+class ComprobacionHttp(Base):
+    """
+    URL que el agente del servidor pide cada minuto (p. ej. http://localhost:8080/health) para
+    saber si una aplicación responde de verdad. Su resultado llega como un servicio de origen
+    "http", que se vigila automáticamente.
+    """
+    __tablename__ = "comprobaciones_http"
+    __table_args__ = (UniqueConstraint("servidor_id", "nombre", name="uq_comprobacion_http"),)
+
+    id = Column(Integer, primary_key=True)
+    servidor_id = Column(UUID(as_uuid=True), ForeignKey("servidores.id", ondelete="CASCADE"), nullable=False, index=True)
+    nombre = Column(String(100), nullable=False)
+    url = Column(String(500), nullable=False)
+    codigo_esperado = Column(Integer, nullable=True)  # Nulo: vale cualquier 2xx o 3xx
+    latencia_max_ms = Column(Integer, nullable=True)  # Nulo: sin límite de latencia
+    creada = Column(DateTime, nullable=True)
+
+    servidor = relationship("Servidor", back_populates="comprobaciones_http")

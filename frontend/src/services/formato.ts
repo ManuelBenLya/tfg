@@ -1,4 +1,4 @@
-import type { Rango } from './tipos';
+import type { DetalleServicio, Rango } from './tipos';
 
 // La API devuelve las fechas en UTC con zona horaria ("+00:00"): el navegador las
 // convierte a la hora local del usuario.
@@ -37,4 +37,29 @@ export const haceTiempo = (iso: string, ahora = Date.now()) => {
   if (segundos < 3600) return `hace ${Math.floor(segundos / 60)} min`;
   if (segundos < 86400) return `hace ${Math.floor(segundos / 3600)} h`;
   return `hace ${Math.floor(segundos / 86400)} d`;
+};
+
+const SALUD: Record<string, string> = { unhealthy: 'no sano', starting: 'comprobando salud' };
+
+/**
+ * Resumen corto del detalle de un servicio para las tablas:
+ * "2/3 en marcha · 4 reinicios", "200 en 85 ms", "salida 137 · sin memoria (OOMKilled)".
+ */
+export const resumenDetalle = (detalle: DetalleServicio | null | undefined): string => {
+  if (!detalle) return '';
+  const d = detalle;
+  const partes: string[] = [];
+  if (typeof d.error === 'string') partes.push(d.error);
+  if (typeof d.codigo === 'number') {
+    partes.push(typeof d.latencia_ms === 'number' ? `${d.codigo} en ${formatoNumero(d.latencia_ms, 0)} ms` : `HTTP ${d.codigo}`);
+  }
+  if (d.esperado != null) partes.push(`esperado ${d.esperado}`);
+  if (typeof d.latencia_max_ms === 'number') partes.push(`máx. ${formatoNumero(d.latencia_max_ms, 0)} ms`);
+  if (typeof d.listas === 'number' && typeof d.deseadas === 'number') partes.push(`${d.listas}/${d.deseadas} listas`);
+  if (typeof d.en_marcha === 'number' && typeof d.total === 'number' && d.total > 1) partes.push(`${d.en_marcha}/${d.total} en marcha`);
+  if (typeof d.reinicios === 'number' && d.reinicios > 0) partes.push(`${d.reinicios} ${d.reinicios === 1 ? 'reinicio' : 'reinicios'}`);
+  if (typeof d.salud === 'string' && d.salud !== 'healthy') partes.push(SALUD[d.salud] ?? d.salud);
+  if (typeof d.codigo_salida === 'number' && d.codigo_salida !== 0) partes.push(`salida ${d.codigo_salida}`);
+  if (typeof d.motivo === 'string') partes.push(d.motivo);
+  return partes.join(' · ');
 };

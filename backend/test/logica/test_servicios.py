@@ -40,7 +40,8 @@ def test_el_informe_del_agente_se_guarda_y_se_puede_consultar(api, escenario):
     assert datos["actualizado"].endswith("+00:00")
     assert [s["nombre"] for s in datos["disponibles"]] == ["cron", "nginx"]  # ordenados por nombre
     assert datos["disponibles"][1] == {
-        "nombre": "nginx", "descripcion": "Servidor web", "estado": "activo", "arranque": "automatico", "vigilado": False,
+        "origen": "sistema", "nombre": "nginx", "descripcion": "Servidor web", "estado": "activo",
+        "arranque": "automatico", "detalle": None, "acciones": [], "vigilado": False,
     }
     assert datos["vigilados"] == []
 
