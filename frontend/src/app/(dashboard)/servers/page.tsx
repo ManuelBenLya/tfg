@@ -5,6 +5,7 @@ import { BellOff, FileText, KeyRound, ListChecks, Loader2, Pencil, Plus, Search,
 
 import { ESTADOS_PROBLEMA, EstadoServidor } from '@/components/ui/Estado';
 import ModalAsignarUsuarios from '@/components/ui/ModalAsignarUsuarios';
+import ModalInforme from '@/components/ui/ModalInforme';
 import ModalNuevoServidor from '@/components/ui/ModalNuevoServidor';
 import ModalServicios from '@/components/ui/ModalServicios';
 import ModalToken from '@/components/ui/ModalToken';
@@ -15,7 +16,6 @@ import { useCarga } from '@/hooks/useCarga';
 import { extraerMensajeError } from '@/services/api';
 import { getVigilados } from '@/services/servicioService';
 import {
-  descargarReportePdf,
   eliminarServidor,
   getServidores,
   regenerarToken,
@@ -53,26 +53,8 @@ export default function ServersPage() {
   const [servidorServicios, setServidorServicios] = useState<Servidor | null>(null);
   const [mostrarModalNuevo, setMostrarModalNuevo] = useState(false);
   const [tokenNuevo, setTokenNuevo] = useState<{ nombre: string; token: string } | null>(null);
-  const [descargando, setDescargando] = useState<string | null>(null);
-
-  const handleDownloadPDF = async (servidor: Servidor) => {
-    setDescargando(servidor.id);
-    try {
-      const blob = await descargarReportePdf(servidor.id);
-      const url = window.URL.createObjectURL(blob);
-      const enlace = document.createElement('a');
-      enlace.href = url;
-      enlace.download = `Reporte_${servidor.nombre}.pdf`;
-      document.body.appendChild(enlace);
-      enlace.click();
-      enlace.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (error) {
-      alert(extraerMensajeError(error, 'Hubo un problema al generar el informe PDF.'));
-    } finally {
-      setDescargando(null);
-    }
-  };
+  // Informe PDF: de un servidor o, sin servidor, el general
+  const [informe, setInforme] = useState<{ servidor?: Servidor } | null>(null);
 
   const handleEliminarServidor = async (servidor: Servidor) => {
     if (!window.confirm(`¿Seguro que quieres eliminar "${servidor.nombre}"? Se borrarán todas sus métricas, alertas y servicios vigilados, y no se puede deshacer.`)) {
@@ -128,6 +110,9 @@ export default function ServersPage() {
   return (
     <div className="mx-auto flex max-w-[1500px] flex-col gap-5">
       <CabeceraPagina ruta="Infraestructura / Servidores" titulo="Servidores" descripcion="Estado, servicios y configuración de cada nodo.">
+        <button onClick={() => setInforme({})} disabled={lista.length === 0} className="btn-secundario">
+          <FileText size={16} /> Informe general
+        </button>
         {esAdmin && (
           <button onClick={() => setMostrarModalNuevo(true)} className="btn-primario">
             <Plus size={16} /> Añadir servidor
@@ -213,13 +198,12 @@ export default function ServersPage() {
                         <ListChecks size={17} />
                       </button>
                       <button
-                        onClick={() => handleDownloadPDF(srv)}
-                        disabled={descargando === srv.id}
-                        title="Descargar informe PDF (últimas 24 h)"
+                        onClick={() => setInforme({ servidor: srv })}
+                        title="Informe PDF"
                         aria-label={`Informe PDF de ${srv.nombre}`}
                         className="btn-icono"
                       >
-                        {descargando === srv.id ? <Loader2 size={17} className="animate-spin" /> : <FileText size={17} />}
+                        <FileText size={17} />
                       </button>
 
                       {esAdmin && (
@@ -282,6 +266,10 @@ export default function ServersPage() {
           onClose={() => setServidorAsignando(null)}
           onSuccess={servidores.recargar}
         />
+      )}
+
+      {informe && (
+        <ModalInforme servidor={informe.servidor} totalServidores={lista.length} onClose={() => setInforme(null)} />
       )}
 
       {tokenNuevo && <ModalToken nombreServidor={tokenNuevo.nombre} token={tokenNuevo.token} onClose={() => setTokenNuevo(null)} />}

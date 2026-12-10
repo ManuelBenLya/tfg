@@ -2,6 +2,8 @@
 -r requirements.txt
 pytest>=8
 httpx>=0.27
+# Extrae el texto de los informes PDF en las pruebas
+pypdf>=5
 
 # Pruebas de carga (opcional, instalación pesada):
 #   pip install locust

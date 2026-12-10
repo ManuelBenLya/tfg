@@ -1,9 +1,10 @@
 import re
+import unicodedata
 from datetime import timedelta
 from typing import List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -15,7 +16,7 @@ from app.crud import comprobacion as crud_comprobacion
 from app.crud import servicio as crud_servicio
 from app.crud import servidor as crud_servidor
 from app.db.database import get_db
-from app.models.models import Servidor, Usuario
+from app.models.models import Empresa, Servidor, Usuario
 from app.schemas.servidor import (
     AsignarUsuariosRequest,
     LineaBaseResponse,
@@ -33,8 +34,8 @@ from app.schemas.servidor import (
 from app.schemas.servicio import (
     AccionCrear, AccionResponse, ComprobacionCrear, ComprobacionResponse, ServiciosServidorResponse, VigiladosUpdate,
 )
-from app.services import lineas_base
-from app.services.pdf_generator import crear_reporte_pdf
+from app.services import informe, lineas_base
+from app.services.pdf_generator import crear_informe_general, crear_informe_servidor
 
 
 router = APIRouter(tags=["Servidores"])
@@ -233,40 +234,55 @@ def asignar_usuarios_a_servidor(
     return {"mensaje": "Accesos actualizados correctamente"}
 
 
+# -------------------------------------------------------------------
+# INFORMES PDF
+# -------------------------------------------------------------------
+PERIODO_INFORME = Query("24h", pattern="^(24h|7d|30d)$", description="Periodo del informe: 24h, 7d o 30d")
+
+
+def _respuesta_pdf(pdf, nombre: str) -> StreamingResponse:
+    # Solo caracteres seguros en la cabecera Content-Disposition (evita inyectar cabeceras);
+    # las letras con tilde se quedan sin ella: «Logística» → «Logistica»
+    ascii_ = unicodedata.normalize("NFKD", nombre).encode("ascii", "ignore").decode()
+    limpio = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_-]", "_", ascii_)).strip("_") or "informe"
+    return StreamingResponse(pdf, media_type="application/pdf",
+                             headers={"Content-Disposition": f'attachment; filename="{limpio}.pdf"'})
+
+
+@router.get("/reporte-pdf")
+def descargar_informe_general(
+    periodo: str = PERIODO_INFORME,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """
+    Informe PDF de la infraestructura: los servidores que el usuario puede ver (todos los de la
+    empresa si es administrador; los asignados si es técnico), de peor a mejor.
+    """
+    servidores = crud_servidor.query_servidores_visibles(db, current_user).order_by(Servidor.nombre).all()
+    if not servidores:
+        raise HTTPException(status_code=404, detail="No hay servidores de los que hacer el informe.")
+    crud_servidor.calcular_estados(db, servidores)
+    empresa = db.get(Empresa, current_user.empresa_id)
+    nombre_empresa = empresa.nombre if empresa else "Infraestructura"
+    resumen = informe.resumir_general(db, servidores, nombre_empresa, informe.PERIODOS[periodo])
+    return _respuesta_pdf(crear_informe_general(resumen, current_user.email), f"Informe_general_{nombre_empresa}_{periodo}")
+
+
 @router.get("/{servidor_id}/reporte-pdf")
 def descargar_reporte_pdf(
+    periodo: str = PERIODO_INFORME,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
     servidor: Servidor = Depends(get_servidor_permitido)
 ):
     """
-    Genera un informe PDF con las métricas medias de las últimas 24 horas.
-    Solo accesible para usuarios que pueden ver el servidor.
+    Informe PDF de un servidor en el periodo elegido: diagnóstico, recursos con gráficas,
+    discos, alertas y servicios vigilados. Solo para usuarios que pueden ver el servidor.
     """
     crud_servidor.calcular_estados(db, [servidor])
-    resultado = crud_servidor.obtener_promedio_metricas_24h(db, servidor.id)
-
-    def redondeo(campo):
-        valor = getattr(resultado, campo, None) if resultado is not None else None
-        return round(float(valor), 2) if valor is not None else None
-
-    metricas_resumen = {
-        "cpu_avg": redondeo("cpu_avg"),
-        "ram_avg": redondeo("ram_avg"),
-        "ram_pct_avg": redondeo("ram_pct_avg"),
-        "disco_avg": redondeo("disco_avg"),
-        "red_avg": redondeo("red_avg"),
-    }
-
-    pdf_buffer = crear_reporte_pdf(servidor, metricas_resumen, current_user.email)
-
-    # Sanitización para evitar inyección de caracteres especiales en el header Content-Disposition
-    nombre_limpio = re.sub(r'[^A-Za-z0-9_-]', '_', servidor.nombre).strip('_') or "servidor"
-    headers = {
-        'Content-Disposition': f'attachment; filename="Reporte_{nombre_limpio}.pdf"'
-    }
-
-    return StreamingResponse(pdf_buffer, media_type="application/pdf", headers=headers)
+    resumen = informe.resumir_servidor(db, servidor, informe.PERIODOS[periodo])
+    return _respuesta_pdf(crear_informe_servidor(resumen, current_user.email), f"Informe_{servidor.nombre}_{periodo}")
 
 
 # -------------------------------------------------------------------

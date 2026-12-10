@@ -2,7 +2,7 @@ from datetime import timedelta
 import hashlib
 import secrets
 
-from sqlalchemy import func, text
+from sqlalchemy import func
 from sqlalchemy.orm import Query, Session
 
 from app.core.config import settings
@@ -105,41 +105,3 @@ def calcular_estados(db: Session, servidores: list[Servidor]) -> list[Servidor]:
         ultimo = mapa.get(servidor.id)
         servidor.estado = "Online" if ultimo is not None and a_utc(ultimo) >= limite else "Offline"
     return servidores
-
-
-# -------------------------------------------------------------------
-# INFORME PDF
-# -------------------------------------------------------------------
-def obtener_promedio_metricas_24h(db: Session, servidor_id):
-    """
-    Medias de las últimas 24 horas para el informe PDF.
-    En PostgreSQL se lee la vista `metricas_promedio_1h` (continuous aggregate de TimescaleDB
-    con agregación en tiempo real, o vista normal si TimescaleDB no está disponible).
-    En otros motores (SQLite en los tests) se calcula directamente sobre la tabla.
-    """
-    if db.get_bind().dialect.name == "postgresql":
-        consulta = text("""
-            SELECT
-                AVG(cpu_avg)     AS cpu_avg,
-                AVG(ram_avg)     AS ram_avg,
-                AVG(ram_pct_avg) AS ram_pct_avg,
-                AVG(disco_avg)   AS disco_avg,
-                AVG(red_avg)     AS red_avg
-            FROM metricas_promedio_1h
-            WHERE servidor_id = :servidor_id
-              AND bucket >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '24 hours'
-        """)
-        return db.execute(consulta, {"servidor_id": str(servidor_id)}).fetchone()
-
-    desde = (ahora_utc() - timedelta(hours=24)).replace(tzinfo=None)
-    return (
-        db.query(
-            func.avg(MetricaHardware.cpu_usage_pct).label("cpu_avg"),
-            func.avg(MetricaHardware.ram_usage_mb).label("ram_avg"),
-            func.avg(MetricaHardware.ram_usage_mb * 100.0 / func.nullif(MetricaHardware.ram_total_mb, 0)).label("ram_pct_avg"),
-            func.avg(MetricaHardware.disk_usage_pct).label("disco_avg"),
-            func.avg(MetricaHardware.network_latency_ms).label("red_avg"),
-        )
-        .filter(MetricaHardware.servidor_id == servidor_id, MetricaHardware.tiempo >= desde)
-        .one()
-    )

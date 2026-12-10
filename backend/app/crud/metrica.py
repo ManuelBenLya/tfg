@@ -68,10 +68,18 @@ def serie_agregada(db: Session, servidor_ids: list, rango: str) -> tuple[int, li
     calculada en la base de datos. Si hay varios servidores, cada punto es la media de todos.
     """
     duracion, segundos = RANGOS.get(rango, RANGOS[RANGO_POR_DEFECTO])
-    if not servidor_ids:
-        return segundos, []
+    return segundos, serie_desde(db, servidor_ids, ahora_utc() - duracion, segundos)
 
-    desde = a_utc_sin_zona(ahora_utc() - duracion)
+
+def serie_desde(db: Session, servidor_ids: list, desde: datetime, segundos: int) -> list[dict]:
+    """
+    Media de cada métrica por intervalos de `segundos` desde `desde` (también la usan los
+    informes PDF). Solo devuelve los intervalos con lecturas.
+    """
+    if not servidor_ids:
+        return []
+
+    desde = a_utc_sin_zona(desde)
     intervalo = expresion_intervalo(db, segundos).label("intervalo")
     ram_pct = MetricaHardware.ram_usage_mb * 100.0 / func.nullif(MetricaHardware.ram_total_mb, 0)
 
@@ -95,7 +103,7 @@ def serie_agregada(db: Session, servidor_ids: list, rango: str) -> tuple[int, li
     def redondear(valor, decimales=2):
         return None if valor is None else round(float(valor), decimales)
 
-    puntos = [
+    return [
         {
             "tiempo": datetime.fromtimestamp(int(fila.intervalo), tz=ahora_utc().tzinfo),
             "cpu_usage_pct": redondear(fila.cpu),
@@ -107,7 +115,6 @@ def serie_agregada(db: Session, servidor_ids: list, rango: str) -> tuple[int, li
         }
         for fila in filas
     ]
-    return segundos, puntos
 
 
 def ultimas_por_servidor(db: Session, servidor_ids: list) -> list[MetricaHardware]:

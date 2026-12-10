@@ -46,6 +46,8 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    # El panel lee el nombre del fichero de los informes PDF
+    expose_headers=["Content-Disposition"],
 )
 
 app.include_router(

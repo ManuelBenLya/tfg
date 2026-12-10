@@ -109,3 +109,13 @@ def test_no_se_pueden_asignar_usuarios_de_otra_empresa(api, escenario):
     # El empleado de B se ignora: no gana acceso al servidor de A
     servidores = api.client.get("/api/servidores/", headers=api.auth(token_empleado_b)).json()
     assert servidores == []
+
+
+def test_el_informe_general_solo_incluye_los_servidores_de_la_empresa(api, escenario):
+    import io
+    from pypdf import PdfReader
+
+    r = api.client.get("/api/servidores/reporte-pdf", headers=api.auth(escenario["token_a"]))
+    assert r.status_code == 200
+    contenido = "".join(pagina.extract_text() for pagina in PdfReader(io.BytesIO(r.content)).pages)
+    assert "SRV-A" in contenido and "SRV-B" not in contenido

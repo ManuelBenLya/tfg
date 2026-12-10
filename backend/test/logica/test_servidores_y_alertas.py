@@ -1,13 +1,12 @@
 """
 Visibilidad de servidores por rol, regeneración del token del agente, reglas de alerta y
-silencio, borrado en cascada, historial de alertas e informe PDF.
+silencio, borrado en cascada e historial de alertas (el informe PDF, en test_informes.py).
 """
 import uuid
 
 import pytest
 
 from app.models.models import Alerta, MetricaHardware
-from app.services.pdf_generator import _texto_pdf, generar_conclusion_simbolica
 
 
 @pytest.fixture
@@ -192,45 +191,3 @@ def test_tecnico_no_asignado_no_puede_resolver_alertas(api, equipo):
         r = api.client.patch(f"/api/alertas/{alerta['id']}/{accion}", headers=api.auth(equipo["tecnico"]))
         assert r.status_code == 403
     assert api.client.get("/api/alertas/", headers=api.auth(equipo["tecnico"])).json() == []
-
-
-# -------------------------------------------------------------------
-# Informe PDF
-# -------------------------------------------------------------------
-def test_pdf_con_emojis_en_el_nombre_no_falla(api, equipo):
-    """FPDF solo admite Latin-1: un emoji en el nombre provocaba un error 500."""
-    auth = api.auth(equipo["admin1"])
-    srv = api.crear_servidor(equipo["admin1"], "Servidor 🚀 Producción")
-    api.enviar_metrica(srv["token_auth"])
-
-    r = api.client.get(f"/api/servidores/{srv['id']}/reporte-pdf", headers=auth)
-    assert r.status_code == 200
-    assert r.headers["content-type"] == "application/pdf"
-    assert r.content.startswith(b"%PDF")
-    assert 'filename="Reporte_Servidor___Producci_n.pdf"' in r.headers["content-disposition"]
-
-
-def test_texto_pdf_sustituye_lo_que_no_es_latin1():
-    assert _texto_pdf("Producción ñ") == "Producción ñ"
-    assert _texto_pdf("Servidor 🚀") == "Servidor ?"
-
-
-class _Servidor:
-    umbral_cpu = 50.0
-    umbral_ram = 90.0
-    umbral_disco = 90.0
-    umbral_red = 500.0
-
-
-def test_diagnostico_usa_los_umbrales_del_servidor():
-    """Antes los límites de CPU (85 %) y disco (90 %) estaban fijos en el código."""
-    sano = {"cpu_avg": 30.0, "ram_pct_avg": 20.0, "disco_avg": 20.0, "red_avg": 10.0}
-    assert "estable" in generar_conclusion_simbolica(sano, _Servidor())
-
-    cpu_alta = dict(sano, cpu_avg=60.0)  # por debajo de 85 %, pero por encima del umbral de 50 %
-    assert "procesador" in generar_conclusion_simbolica(cpu_alta, _Servidor())
-
-
-def test_diagnostico_sin_datos():
-    vacio = {"cpu_avg": None, "ram_pct_avg": None, "disco_avg": None, "red_avg": None}
-    assert "No hay métricas" in generar_conclusion_simbolica(vacio, _Servidor())
