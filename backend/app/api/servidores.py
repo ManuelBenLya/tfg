@@ -1,14 +1,12 @@
-import re
-import unicodedata
 from datetime import timedelta
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_admin
+from app.api.deps import get_current_user, ip_cliente, nombre_fichero, require_admin
 from app.core.tiempo import ahora_utc
 from app.crud import accion as crud_accion
 from app.crud import alerta as crud_alerta
@@ -34,7 +32,8 @@ from app.schemas.servidor import (
 from app.schemas.servicio import (
     AccionCrear, AccionResponse, ComprobacionCrear, ComprobacionResponse, ServiciosServidorResponse, VigiladosUpdate,
 )
-from app.services import informe, lineas_base
+from app.services import auditoria, informe, lineas_base
+from app.services.auditoria import de_servidor
 from app.services.pdf_generator import crear_informe_general, crear_informe_servidor
 
 
@@ -81,7 +80,8 @@ def get_servidor_permitido(
 def crear_servidor(
     servidor: ServidorCreate,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(require_admin)
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """Registra un nuevo servidor y devuelve el token de autenticación en texto plano (solo esta vez)."""
     nuevo_servidor, token_plano = crud_servidor.create_servidor(
@@ -90,6 +90,9 @@ def crear_servidor(
         empresa_id=current_user.empresa_id,
         admin=current_user
     )
+    auditoria.registrar(db, "servidor.crear", usuario=current_user, objetivo=de_servidor(nuevo_servidor), ip=ip,
+                        detalle=f"Alta del servidor {nuevo_servidor.nombre} ({nuevo_servidor.ip_direccion})")
+    db.commit()
 
     # El token en claro solo existe en esta respuesta; el objeto ORM conserva el hash
     datos = ServidorResponse.model_validate(nuevo_servidor).model_dump()
@@ -116,26 +119,35 @@ def listar_servidores(
 @router.post("/{servidor_id}/regenerar-token", response_model=TokenRegeneradoResponse)
 def regenerar_token_servidor(
     db: Session = Depends(get_db),
-    servidor: Servidor = Depends(get_servidor_admin)
+    servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Genera un token nuevo para el agente del servidor e invalida el anterior.
     Útil si el token se ha filtrado o se ha perdido, sin tener que borrar el servidor
     (y con él todo su histórico).
     """
-    return {"token_auth": crud_servidor.regenerar_token(db, servidor)}
+    token = crud_servidor.regenerar_token(db, servidor)
+    auditoria.registrar(db, "servidor.token", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+                        detalle="Generó un token nuevo para el agente; el anterior dejó de valer")
+    db.commit()
+    return {"token_auth": token}
 
 
 @router.patch("/{servidor_id}/umbrales", response_model=MensajeResponse)
 def actualizar_umbrales(
     umbrales: UmbralesUpdate,
     db: Session = Depends(get_db),
-    servidor: Servidor = Depends(get_servidor_admin)
+    servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Forma anterior de /reglas-alerta: cambia solo los límites críticos (un límite de aviso
     mayor que el nuevo crítico se baja hasta él). Solo accesible por administradores.
     """
+    antes = auditoria.instantanea(servidor, auditoria.CAMPOS_REGLAS)
     for metrica in ("cpu", "ram", "disco", "red"):
         critico = getattr(umbrales, f"umbral_{metrica}")
         setattr(servidor, f"umbral_{metrica}", critico)
@@ -143,15 +155,25 @@ def actualizar_umbrales(
         if aviso is not None and aviso > critico:
             setattr(servidor, f"aviso_{metrica}", critico)
 
+    _registrar_reglas(db, servidor, current_user, ip, antes)
     db.commit()
     return {"mensaje": "Umbrales actualizados correctamente"}
+
+
+def _registrar_reglas(db: Session, servidor: Servidor, usuario: Usuario, ip: Optional[str], antes: dict) -> None:
+    cambios = auditoria.cambios(antes, auditoria.instantanea(servidor, auditoria.CAMPOS_REGLAS))
+    if cambios:
+        auditoria.registrar(db, "servidor.reglas", usuario=usuario, objetivo=de_servidor(servidor), ip=ip, cambios=cambios,
+                            detalle=f"Cambió {len(cambios)} regla{'s' if len(cambios) != 1 else ''} de alerta")
 
 
 @router.put("/{servidor_id}/reglas-alerta", response_model=MensajeResponse)
 def actualizar_reglas_alerta(
     reglas: ReglasAlertaUpdate,
     db: Session = Depends(get_db),
-    servidor: Servidor = Depends(get_servidor_admin)
+    servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Límites de aviso y críticos de cada métrica, cuánto tiempo deben superarse para alertar,
@@ -159,6 +181,7 @@ def actualizar_reglas_alerta(
     sensibilidad). Solo accesible por administradores.
     """
     estaban_activas = servidor.anomalias_activas
+    antes = auditoria.instantanea(servidor, auditoria.CAMPOS_REGLAS)
     for campo, valor in reglas.model_dump(exclude_none=True).items():
         setattr(servidor, campo, valor)
 
@@ -170,6 +193,7 @@ def actualizar_reglas_alerta(
         )
         if sin_vigilar:
             crud_alerta.resolver(alerta, texto=alerta.mensaje, resolucion="sin_vigilancia")
+    _registrar_reglas(db, servidor, current_user, ip, antes)
     db.commit()
     if servidor.anomalias_activas and not estaban_activas:
         # Se activan: se calcula ya la línea base en lugar de esperar al recálculo horario
@@ -194,7 +218,9 @@ def obtener_linea_base(
 def silenciar_servidor(
     datos: SilenciarRequest,
     db: Session = Depends(get_db),
-    servidor: Servidor = Depends(get_servidor_admin)
+    servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Mantenimiento: durante los minutos indicados las alertas del servidor se siguen
@@ -207,6 +233,8 @@ def silenciar_servidor(
         ahora = ahora_utc()
         servidor.silenciado_hasta = ahora + timedelta(minutes=datos.minutos)
         mensaje = f"Notificaciones silenciadas durante {crud_alerta.texto_duracion(ahora, servidor.silenciado_hasta)}"
+    auditoria.registrar(db, "servidor.silencio", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+                        detalle=mensaje)
     db.commit()
     return {"mensaje": mensaje, "silenciado_hasta": servidor.silenciado_hasta}
 
@@ -216,7 +244,8 @@ def asignar_usuarios_a_servidor(
     request: AsignarUsuariosRequest,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin),
-    servidor: Servidor = Depends(get_servidor_admin)
+    servidor: Servidor = Depends(get_servidor_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Define qué usuarios pueden supervisar un servidor concreto.
@@ -228,7 +257,15 @@ def asignar_usuarios_a_servidor(
         Usuario.empresa_id == current_user.empresa_id
     ).all()
 
+    antes = sorted(u.email for u in servidor.usuarios_con_acceso)
     servidor.usuarios_con_acceso = usuarios_a_asignar
+    despues = sorted(u.email for u in usuarios_a_asignar)
+    if antes != despues:
+        auditoria.registrar(
+            db, "servidor.tecnicos", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+            detalle=f"Cambió quién puede ver el servidor ({len(despues)} usuario{'s' if len(despues) != 1 else ''})",
+            cambios=[{"campo": "Con acceso", "antes": ", ".join(antes) or None, "despues": ", ".join(despues) or None}],
+        )
     db.commit()
 
     return {"mensaje": "Accesos actualizados correctamente"}
@@ -241,10 +278,7 @@ PERIODO_INFORME = Query("24h", pattern="^(24h|7d|30d)$", description="Periodo de
 
 
 def _respuesta_pdf(pdf, nombre: str) -> StreamingResponse:
-    # Solo caracteres seguros en la cabecera Content-Disposition (evita inyectar cabeceras);
-    # las letras con tilde se quedan sin ella: «Logística» → «Logistica»
-    ascii_ = unicodedata.normalize("NFKD", nombre).encode("ascii", "ignore").decode()
-    limpio = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_-]", "_", ascii_)).strip("_") or "informe"
+    limpio = nombre_fichero(nombre, "informe")
     return StreamingResponse(pdf, media_type="application/pdf",
                              headers={"Content-Disposition": f'attachment; filename="{limpio}.pdf"'})
 
@@ -254,6 +288,7 @@ def descargar_informe_general(
     periodo: str = PERIODO_INFORME,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Informe PDF de la infraestructura: los servidores que el usuario puede ver (todos los de la
@@ -262,6 +297,10 @@ def descargar_informe_general(
     servidores = crud_servidor.query_servidores_visibles(db, current_user).order_by(Servidor.nombre).all()
     if not servidores:
         raise HTTPException(status_code=404, detail="No hay servidores de los que hacer el informe.")
+    auditoria.registrar(db, "informe.general", usuario=current_user, ip=ip,
+                        detalle=f"Informe general ({informe.PERIODOS[periodo].nombre.lower()}, "
+                                f"{len(servidores)} servidor{'es' if len(servidores) != 1 else ''})")
+    db.commit()
     crud_servidor.calcular_estados(db, servidores)
     empresa = db.get(Empresa, current_user.empresa_id)
     nombre_empresa = empresa.nombre if empresa else "Infraestructura"
@@ -274,12 +313,16 @@ def descargar_reporte_pdf(
     periodo: str = PERIODO_INFORME,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
-    servidor: Servidor = Depends(get_servidor_permitido)
+    servidor: Servidor = Depends(get_servidor_permitido),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Informe PDF de un servidor en el periodo elegido: diagnóstico, recursos con gráficas,
     discos, alertas y servicios vigilados. Solo para usuarios que pueden ver el servidor.
     """
+    auditoria.registrar(db, "informe.servidor", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+                        detalle=f"Informe del servidor ({informe.PERIODOS[periodo].nombre.lower()})")
+    db.commit()
     crud_servidor.calcular_estados(db, [servidor])
     resumen = informe.resumir_servidor(db, servidor, informe.PERIODOS[periodo])
     return _respuesta_pdf(crear_informe_servidor(resumen, current_user.email), f"Informe_{servidor.nombre}_{periodo}")
@@ -299,9 +342,28 @@ def actualizar_servicios_vigilados(
     datos: VigiladosUpdate,
     db: Session = Depends(get_db),
     servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """Sustituye la lista de servicios vigilados del servidor (solo administradores)."""
-    return crud_servicio.actualizar_vigilados(db, servidor, datos.servicios)
+    antes = {(v.origen, v.nombre) for v in servidor.servicios_vigilados if v.origen != "http"}
+    respuesta = crud_servicio.actualizar_vigilados(db, servidor, datos.servicios)
+    despues = {(v.origen, v.nombre) for v in servidor.servicios_vigilados if v.origen != "http"}
+    nuevos, quitados = sorted(despues - antes), sorted(antes - despues)
+    if nuevos or quitados:
+        partes = []
+        if nuevos:
+            partes.append(f"empezó a vigilar {len(nuevos)}")
+        if quitados:
+            partes.append(f"dejó de vigilar {len(quitados)}")
+        auditoria.registrar(
+            db, "servicios.vigilados", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+            detalle=(" y ".join(partes) + f" servicio{'s' if len(nuevos) + len(quitados) != 1 else ''}").capitalize(),
+            cambios=[{"campo": crud_servicio.etiqueta(o, n), "antes": "no vigilado", "despues": "vigilado"} for o, n in nuevos]
+                    + [{"campo": crud_servicio.etiqueta(o, n), "antes": "vigilado", "despues": "no vigilado"} for o, n in quitados],
+        )
+        db.commit()
+    return respuesta
 
 
 # -------------------------------------------------------------------
@@ -317,9 +379,15 @@ def crear_comprobacion(
     datos: ComprobacionCrear,
     db: Session = Depends(get_db),
     servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """Crea una comprobación HTTP; queda vigilada y el agente la ejecuta desde el próximo minuto."""
-    return crud_comprobacion.crear(db, servidor, datos)
+    comprobacion = crud_comprobacion.crear(db, servidor, datos)
+    auditoria.registrar(db, "comprobacion.crear", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+                        detalle=f"Comprobación «{comprobacion.nombre}» de {comprobacion.url}")
+    db.commit()
+    return comprobacion
 
 
 @router.put("/{servidor_id}/comprobaciones/{comprobacion_id}", response_model=ComprobacionResponse)
@@ -328,8 +396,18 @@ def actualizar_comprobacion(
     datos: ComprobacionCrear,
     db: Session = Depends(get_db),
     servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
-    return crud_comprobacion.actualizar(db, servidor, comprobacion_id, datos)
+    campos = ("nombre", "url", "codigo_esperado", "latencia_max_ms")
+    antes = auditoria.instantanea(crud_comprobacion.obtener(servidor, comprobacion_id), campos)
+    comprobacion = crud_comprobacion.actualizar(db, servidor, comprobacion_id, datos)
+    cambios = auditoria.cambios(antes, auditoria.instantanea(comprobacion, campos))
+    if cambios:
+        auditoria.registrar(db, "comprobacion.editar", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+                            cambios=cambios, detalle=f"Comprobación «{comprobacion.nombre}»")
+        db.commit()
+    return comprobacion
 
 
 @router.delete("/{servidor_id}/comprobaciones/{comprobacion_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -337,8 +415,15 @@ def borrar_comprobacion(
     comprobacion_id: int,
     db: Session = Depends(get_db),
     servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
+    comprobacion = crud_comprobacion.obtener(servidor, comprobacion_id)
+    detalle = f"Comprobación «{comprobacion.nombre}» de {comprobacion.url}"
     crud_comprobacion.borrar(db, servidor, comprobacion_id)
+    auditoria.registrar(db, "comprobacion.borrar", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+                        detalle=detalle)
+    db.commit()
 
 
 # -------------------------------------------------------------------
@@ -348,10 +433,17 @@ def borrar_comprobacion(
 def actualizar_servidor(
     datos: ServidorUpdate,
     db: Session = Depends(get_db),
-    servidor: Servidor = Depends(get_servidor_admin)
+    servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """Permite a un administrador actualizar el nombre de un servidor de su empresa."""
+    anterior = servidor.nombre
     servidor.nombre = datos.nombre
+    if anterior != servidor.nombre:
+        auditoria.registrar(db, "servidor.renombrar", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+                            detalle=f"Antes se llamaba {anterior}",
+                            cambios=auditoria.cambios({"nombre": anterior}, {"nombre": servidor.nombre}))
     db.commit()
     return {"mensaje": "Nombre del servidor actualizado correctamente."}
 
@@ -362,12 +454,17 @@ def actualizar_servidor(
 @router.delete("/{servidor_id}", response_model=MensajeResponse, status_code=status.HTTP_200_OK)
 def eliminar_servidor(
     db: Session = Depends(get_db),
-    servidor: Servidor = Depends(get_servidor_admin)
+    servidor: Servidor = Depends(get_servidor_admin),
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Elimina un servidor y toda su información asociada.
-    Las métricas y alertas las borra la base de datos (ON DELETE CASCADE).
+    Las métricas y alertas las borra la base de datos (ON DELETE CASCADE). Su registro de
+    auditoría se conserva (no depende del servidor).
     """
+    auditoria.registrar(db, "servidor.eliminar", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+                        detalle=f"Borró el servidor {servidor.nombre} ({servidor.ip_direccion}) con todo su histórico")
     db.delete(servidor)
     db.commit()
     return {"mensaje": "Servidor y todas sus métricas eliminados correctamente."}
@@ -382,9 +479,14 @@ def pedir_accion(
     db: Session = Depends(get_db),
     servidor: Servidor = Depends(get_servidor_admin),
     current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Pide reiniciar, parar o arrancar un servicio vigilado (solo administradores). El agente la
     recoge en su siguiente envío de métricas; el resultado se consulta en /api/servicios/acciones.
     """
-    return crud_accion.respuesta(crud_accion.crear(db, servidor, current_user, datos))
+    accion = crud_accion.crear(db, servidor, current_user, datos)
+    auditoria.registrar(db, "servicio.accion", usuario=current_user, objetivo=de_servidor(servidor), ip=ip,
+                        detalle=f"Pidió {accion.accion} {crud_servicio.etiqueta(accion.origen, accion.nombre)}")
+    db.commit()
+    return crud_accion.respuesta(accion)

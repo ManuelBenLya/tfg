@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     # periódicamente para que la base de datos no crezca sin límite. 0 = no borrar nunca.
     RETENCION_METRICAS_DIAS: int = 30
     RETENCION_ALERTAS_DIAS: int = 90
+    # El registro de auditoría se guarda más tiempo: sirve para revisar cambios y accesos pasados
+    RETENCION_AUDITORIA_DIAS: int = 365
     # Tareas periódicas en segundo plano: la retención, la alerta de agentes desconectados y el
     # recálculo horario de las líneas base de los umbrales dinámicos
     MANTENIMIENTO_AUTOMATICO: bool = True

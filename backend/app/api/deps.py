@@ -1,6 +1,10 @@
 import hmac
+import re
+import unicodedata
 
-from fastapi import Depends, HTTPException, status
+from typing import Optional
+
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jwt.exceptions import InvalidTokenError
 from sqlalchemy.orm import Session
@@ -56,3 +60,20 @@ def require_admin(current_user: Usuario = Depends(get_current_user)) -> Usuario:
             detail="Se requieren permisos de administrador."
         )
     return current_user
+
+
+def ip_cliente(request: Request) -> Optional[str]:
+    """
+    IP de quien hace la petición. Detrás del proxy de Render llega en X-Forwarded-For y uvicorn
+    la pone en request.client al arrancar con --proxy-headers (ver docker-entrypoint.sh).
+    """
+    return request.client.host if request.client else None
+
+
+def nombre_fichero(texto: str, por_defecto: str = "fichero") -> str:
+    """
+    Nombre seguro para la cabecera Content-Disposition (evita inyectar cabeceras): solo letras,
+    números, guiones y guiones bajos; las letras con tilde se quedan sin ella.
+    """
+    ascii_ = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
+    return re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_-]", "_", ascii_)).strip("_") or por_defecto

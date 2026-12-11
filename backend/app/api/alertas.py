@@ -1,15 +1,17 @@
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import case
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, ip_cliente
 from app.crud import alerta as crud_alerta
 from app.crud.servidor import ids_servidores_visibles
 from app.db.database import get_db
 from app.models.models import Alerta, Servidor, Usuario
 from app.schemas.alerta import AlertaResponse
+from app.services import auditoria
+from app.services.auditoria import Objetivo, describir_alerta
 
 router = APIRouter(tags=["Alertas"])
 
@@ -103,12 +105,16 @@ def _alerta_visible(db: Session, alerta_id: int, usuario: Usuario) -> tuple[Aler
 def reconocer_alerta(
     alerta_id: int,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user)
+    current_user: Usuario = Depends(get_current_user),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """'Lo estoy mirando': queda constancia de quién la ha visto. La alerta sigue activa."""
     alerta, nombre = _alerta_visible(db, alerta_id, current_user)
     if alerta.estado != "activa":
         raise HTTPException(status_code=409, detail="La alerta ya está resuelta")
+    if alerta.reconocida_en is None:
+        auditoria.registrar(db, "alerta.reconocer", usuario=current_user, ip=ip, detalle=describir_alerta(alerta),
+                            objetivo=Objetivo("servidor", str(alerta.servidor_id), nombre))
     crud_alerta.reconocer(alerta, current_user)
     db.commit()
     return _respuesta(alerta, nombre)
@@ -118,7 +124,8 @@ def reconocer_alerta(
 def resolver_alerta(
     alerta_id: int,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user)
+    current_user: Usuario = Depends(get_current_user),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Da la alerta por resuelta a mano. Si el problema sigue, se vuelve a abrir cuando se cumpla
@@ -129,6 +136,8 @@ def resolver_alerta(
         # Si nadie la había reconocido, queda constancia de quién la cerró
         crud_alerta.reconocer(alerta, current_user)
         crud_alerta.resolver(alerta, texto=alerta.mensaje, resolucion="manual")
+        auditoria.registrar(db, "alerta.resolver", usuario=current_user, ip=ip, detalle=describir_alerta(alerta),
+                            objetivo=Objetivo("servidor", str(alerta.servidor_id), nombre))
         db.commit()
     return _respuesta(alerta, nombre)
 
@@ -137,7 +146,8 @@ def resolver_alerta(
 def marcar_alerta_leida(
     alerta_id: int,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user)
+    current_user: Usuario = Depends(get_current_user),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """Nombre anterior de /resolver: se mantiene por compatibilidad."""
-    return resolver_alerta(alerta_id, db, current_user)
+    return resolver_alerta(alerta_id, db, current_user, ip)

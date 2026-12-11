@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import usuarios, servidores, metricas, alertas, servicios
+from app.api import auditoria, usuarios, servidores, metricas, alertas, servicios
 from app.core.config import settings
 from app.services.lineas_base import bucle_lineas_base
 from app.services.mantenimiento import bucle_mantenimiento
@@ -59,6 +59,7 @@ app.include_router(
 app.include_router(metricas.router, prefix="/api/metricas", tags=["Métricas"])
 app.include_router(alertas.router, prefix="/api/alertas", tags=["Alertas"])
 app.include_router(servicios.router, prefix="/api/servicios", tags=["Servicios"])
+app.include_router(auditoria.router, prefix="/api/auditoria", tags=["Auditoría"])
 
 
 @app.get("/health", tags=["Sistema"])

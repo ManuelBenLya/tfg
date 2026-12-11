@@ -1,6 +1,6 @@
 import hmac
 import logging
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, status
@@ -8,7 +8,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from jwt.exceptions import InvalidTokenError
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_admin
+from app.api.deps import get_current_user, ip_cliente, require_admin
 from app.core.cifrado import cifrar
 from app.core.config import settings
 from app.core.limitador import limitador
@@ -39,6 +39,8 @@ from app.schemas.usuario import (
     UsuarioResponse,
     UsuarioResumen,
 )
+from app.services import auditoria
+from app.services.auditoria import de_empresa, de_usuario
 from app.services.notificador import enviar_email
 
 router = APIRouter()
@@ -55,7 +57,7 @@ def verificar_clave_maestra(x_master_key: str) -> None:
 
 
 def _ip_cliente(request: Request) -> str:
-    return request.client.host if request.client else "desconocida"
+    return ip_cliente(request) or "desconocida"
 
 
 def _comprobar_limite(clave: str, maximo: int) -> None:
@@ -106,6 +108,8 @@ def crear_empresa_por_superadmin(
         empresa_id=nueva_empresa.id
     )
     db.add(nuevo_admin)
+    auditoria.registrar(db, "empresa.crear", empresa_id=nueva_empresa.id, email="Plataforma (clave maestra)",
+                        objetivo=de_empresa(nueva_empresa), detalle=f"Alta de la empresa con el administrador {datos.email}")
     db.commit()
 
     return {
@@ -122,7 +126,8 @@ def crear_empresa_por_superadmin(
 def crear_empleado(
     usuario: UsuarioCreate,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(require_admin)
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Permite a un Administrador crear cuentas para miembros de su equipo.
@@ -140,6 +145,10 @@ def crear_empleado(
     )
 
     db.add(nuevo_usuario)
+    db.flush()  # para tener su id en el registro de auditoría
+    rol = "administrador" if nuevo_usuario.rol == RolUsuario.ADMIN.value else "técnico"
+    auditoria.registrar(db, "usuario.crear", usuario=current_user, objetivo=de_usuario(nuevo_usuario), ip=ip,
+                        detalle=f"Alta de {nuevo_usuario.email} como {rol}")
     db.commit()
 
     return {"mensaje": f"Usuario {usuario.email} añadido a tu equipo."}
@@ -170,6 +179,12 @@ def login_for_access_token(
     if not usuario:
         limitador.registrar_fallo(clave_email)
         limitador.registrar_fallo(clave_ip)
+        # Solo consta si la cuenta existe (en su empresa); los intentos bloqueados (429) no se
+        # registran, así un ataque no puede llenar la tabla
+        cuenta = crud_usuario.get_usuario_by_email(db, email=form_data.username)
+        if cuenta:
+            auditoria.registrar(db, "sesion.fallido", usuario=cuenta, ip=_ip_cliente(request), detalle="Contraseña incorrecta")
+            db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Correo electrónico o contraseña incorrectos",
@@ -177,6 +192,8 @@ def login_for_access_token(
         )
 
     limitador.reiniciar(clave_email)
+    auditoria.registrar(db, "sesion.inicio", usuario=usuario, ip=_ip_cliente(request), detalle="Inició sesión en el panel")
+    db.commit()
     return {"access_token": crear_token_sesion(usuario.email, usuario.password_hash), "token_type": "bearer"}
 
 
@@ -190,7 +207,8 @@ def read_users_me(current_user: Usuario = Depends(get_current_user)):
 def cambiar_mi_password(
     datos: CambioPassword,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user)
+    current_user: Usuario = Depends(get_current_user),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Cambia la contraseña del usuario autenticado. Cierra sus demás sesiones (los tokens
@@ -202,6 +220,8 @@ def cambiar_mi_password(
         raise HTTPException(status_code=400, detail="La nueva contraseña debe ser distinta de la actual.")
 
     current_user.password_hash = get_password_hash(datos.password_nueva)
+    auditoria.registrar(db, "cuenta.password", usuario=current_user, ip=ip,
+                        detalle="Cambió su contraseña; sus demás sesiones se cerraron")
     db.commit()
     return {"access_token": crear_token_sesion(current_user.email, current_user.password_hash), "token_type": "bearer"}
 
@@ -233,12 +253,19 @@ def solicitar_recuperacion_password(
             "Si no lo has solicitado tú, ignora este correo: tu contraseña no cambiará.\n"
         )
         background_tasks.add_task(enviar_email, usuario.empresa, usuario.email, "SMI: restablecer contraseña", cuerpo)
+        auditoria.registrar(db, "cuenta.recuperar", usuario=usuario, ip=_ip_cliente(request),
+                            detalle="Se envió un enlace para restablecer la contraseña")
+        db.commit()
 
     return {"mensaje": "Si el correo está registrado, recibirás un enlace para restablecer la contraseña."}
 
 
 @router.post("/restablecer-password")
-def restablecer_password(datos: RestablecerPassword, db: Session = Depends(get_db)):
+def restablecer_password(
+    datos: RestablecerPassword,
+    db: Session = Depends(get_db),
+    ip: Optional[str] = Depends(ip_cliente),
+):
     """Fija una contraseña nueva a partir del enlace recibido por correo."""
     error = HTTPException(status_code=400, detail="El enlace no es válido o ha caducado. Solicita uno nuevo.")
     try:
@@ -252,6 +279,8 @@ def restablecer_password(datos: RestablecerPassword, db: Session = Depends(get_d
         raise error
 
     usuario.password_hash = get_password_hash(datos.password_nueva)
+    auditoria.registrar(db, "cuenta.restablecer", usuario=usuario, ip=ip,
+                        detalle="Restableció su contraseña con el enlace del correo")
     db.commit()
     limitador.reiniciar(f"login-email:{usuario.email.lower()}")
     return {"mensaje": "Contraseña restablecida. Ya puedes iniciar sesión."}
@@ -276,7 +305,8 @@ def restablecer_password_empleado(
     usuario_id: UUID,
     datos: PasswordNueva,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(require_admin)
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """Un administrador asigna una contraseña temporal a un miembro de su equipo."""
     if current_user.id == usuario_id:
@@ -289,6 +319,8 @@ def restablecer_password_empleado(
         raise HTTPException(status_code=404, detail="Usuario no encontrado o no pertenece a tu equipo.")
 
     empleado.password_hash = get_password_hash(datos.password_nueva)
+    auditoria.registrar(db, "usuario.password", usuario=current_user, objetivo=de_usuario(empleado), ip=ip,
+                        detalle=f"Asignó una contraseña temporal a {empleado.email}; sus sesiones se cerraron")
     db.commit()
     return {"mensaje": f"Contraseña de {empleado.email} restablecida. Sus sesiones abiertas se han cerrado."}
 
@@ -297,14 +329,22 @@ def restablecer_password_empleado(
 def actualizar_ajustes(
     ajustes: AjustesUpdate,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user)
+    current_user: Usuario = Depends(get_current_user),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """Actualiza las preferencias y webhooks de notificación del usuario autenticado."""
+    campos = ("discord_webhook", "slack_webhook", "recibir_alertas_email")
+    antes = auditoria.instantanea(current_user, campos)
     current_user.discord_webhook = ajustes.discord_webhook
     current_user.slack_webhook = ajustes.slack_webhook
     if ajustes.recibir_alertas_email is not None:
         current_user.recibir_alertas_email = ajustes.recibir_alertas_email
 
+    cambios = auditoria.cambios(antes, auditoria.instantanea(current_user, campos),
+                                secretos=("discord_webhook", "slack_webhook"))
+    if cambios:
+        auditoria.registrar(db, "cuenta.avisos", usuario=current_user, objetivo=de_usuario(current_user), ip=ip,
+                            cambios=cambios, detalle="Cambió sus canales de aviso")
     db.commit()
     db.refresh(current_user)
 
@@ -334,7 +374,8 @@ def obtener_smtp_empresa(
 def actualizar_smtp_empresa(
     smtp_data: EmpresaSMTPUpdate,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(require_admin)
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """
     Actualiza los ajustes SMTP de la empresa del administrador. La contraseña se guarda
@@ -344,9 +385,19 @@ def actualizar_smtp_empresa(
     if not empresa:
         raise HTTPException(status_code=404, detail="Empresa no encontrada")
 
+    campos = ("smtp_host", "smtp_port", "smtp_user", "smtp_from", "smtp_password")
+    antes = auditoria.instantanea(empresa, campos)
+
+    def registrar_cambios(detalle: str) -> None:
+        cambios = auditoria.cambios(antes, auditoria.instantanea(empresa, campos), secretos=("smtp_password",))
+        if cambios:
+            auditoria.registrar(db, "empresa.smtp", usuario=current_user, objetivo=de_empresa(empresa), ip=ip,
+                                cambios=cambios, detalle=detalle)
+
     if smtp_data.smtp_host is None:
         empresa.smtp_host = empresa.smtp_port = empresa.smtp_user = empresa.smtp_from = None
         empresa.smtp_password = None
+        registrar_cambios("Quitó la configuración de correo propia: se usa la global")
         db.commit()
         return {"mensaje": "Configuración SMTP eliminada: se usará la configuración global del sistema."}
 
@@ -360,6 +411,7 @@ def actualizar_smtp_empresa(
     if smtp_data.smtp_password and smtp_data.smtp_password.strip():
         empresa.smtp_password = cifrar(smtp_data.smtp_password.strip())
 
+    registrar_cambios("Cambió la configuración de correo de la empresa")
     db.commit()
     return {"mensaje": "Configuración SMTP de la empresa actualizada correctamente"}
 
@@ -413,7 +465,8 @@ def eliminar_empresa_por_superadmin(
 def eliminar_empleado(
     usuario_id: UUID,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(require_admin)
+    current_user: Usuario = Depends(require_admin),
+    ip: Optional[str] = Depends(ip_cliente),
 ):
     """Permite a un Administrador eliminar a un miembro de su equipo."""
 
@@ -425,6 +478,9 @@ def eliminar_empleado(
     if not empleado:
         raise HTTPException(status_code=404, detail="Usuario no encontrado o no pertenece a tu equipo.")
 
+    rol = "administrador" if empleado.rol == RolUsuario.ADMIN.value else "técnico"
+    auditoria.registrar(db, "usuario.eliminar", usuario=current_user, objetivo=de_usuario(empleado), ip=ip,
+                        detalle=f"Borró la cuenta de {empleado.email} ({rol})")
     db.delete(empleado)
     db.commit()
     return {"mensaje": "Empleado eliminado correctamente del sistema."}

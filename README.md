@@ -32,6 +32,7 @@ Plataforma integral y escalable para la monitorización en tiempo real de servid
    - [7.4 Cuadro de Mando y Telemetría](#74-cuadro-de-mando-y-telemetría)
    - [7.5 Configuración de Alertas y Notificaciones](#75-configuración-de-alertas-y-notificaciones)
    - [7.6 Cuentas y Contraseñas](#76-cuentas-y-contraseñas)
+   - [7.7 Registro de Auditoría](#77-registro-de-auditoría)
 8. [Variables de Entorno](#8-variables-de-entorno)
 9. [Pruebas e Integración Continua](#9-pruebas-e-integración-continua)
 10. [Autor](#10-autor)
@@ -65,6 +66,7 @@ El ecosistema conecta tres capas complementarias:
 - **Agente con Bandeja del Sistema (System Tray):** Aplicación de escritorio desarrollada con PyQt6 que incluye interfaz gráfica minimalista de configuración y opción de empaquetado como ejecutable binario autónomo (`.exe` o binario ELF) mediante PyInstaller. Incluye un **modo sin interfaz** para servidores (instalable como servicio de systemd), arranque automático con la sesión y almacenamiento de las lecturas mientras no hay conexión para reenviarlas después.
 - **Informes Técnicos en PDF:** Informe de un servidor o general de toda la infraestructura de las últimas 24 horas, 7 días o 30 días, con el diseño del panel (tipografías Inter y JetBrains Mono, tema claro). Incluye un diagnóstico con recomendaciones (un motor de reglas sobre los límites de cada servidor), disponibilidad y cortes en la recepción de datos, media, p95, máximo y tiempo por encima de los límites de cada métrica, gráficas vectoriales de CPU, RAM y latencia con la banda de lo normal, particiones de disco, las alertas del periodo (duración, resolución y tiempo medio de resolución) y los servicios vigilados con sus incidencias. El general ordena los servidores de peor a mejor y señala los que necesitan atención.
 - **Históricos Optimizados:** Compatibilidad con *hypertables* y agregaciones continuas en TimescaleDB. Las gráficas piden a la base de datos medias por intervalo (15 min, 1 h, 24 h o 7 días) en lugar de descargar lecturas sueltas, y una tarea periódica borra los datos más antiguos que el periodo de retención configurado.
+- **Registro de Auditoría:** Quién ha hecho qué, cuándo y desde qué IP: cambios de configuración con el valor anterior y el nuevo (reglas de alerta, servidores, servicios vigilados, comprobaciones HTTP, acciones remotas, usuarios, canales de aviso y SMTP), alertas reconocidas o resueltas, inicios de sesión (también los fallidos), cambios de contraseña e informes descargados. Solo lo consultan los administradores de la empresa, con filtros y exportación a CSV; no se puede modificar ni borrar desde la API y nunca guarda secretos (contraseñas, tokens ni webhooks).
 - **Gestión Segura de Cuentas:** Recuperación de contraseña por correo, cambio de contraseña con cierre del resto de sesiones, límite de intentos de inicio de sesión, contraseñas SMTP cifradas en la base de datos y regeneración del token de un agente.
 
 ---
@@ -307,6 +309,17 @@ La plataforma funciona bajo un modelo multi-inquilino. Para inicializar una nuev
 - Un administrador puede asignar una contraseña temporal a un empleado desde **Mi Equipo**.
 - Tras 5 intentos fallidos con el mismo correo (o 20 desde la misma IP) en 15 minutos, el inicio de sesión se bloquea temporalmente.
 
+### 7.7 Registro de Auditoría
+- Los administradores tienen en el menú **Auditoría** la lista de lo que ha pasado en su empresa, de lo más reciente a lo más antiguo: fecha, usuario e IP, acción, sobre qué (servidor, usuario o empresa) y el detalle, con el antes y el después de cada campo cambiado.
+- Se filtra por categoría (configuración, alertas, accesos e informes), usuario, servidor (también uno ya borrado), fechas y texto libre, y **Exportar CSV** descarga lo filtrado (separado por `;` para abrirlo en Excel; la exportación también queda registrada).
+- Qué se registra:
+  - **Configuración:** alta de la empresa, altas, bajas, cambios de nombre y tokens de servidores, reglas de alerta, silencios, técnicos asignados, servicios vigilados, comprobaciones HTTP, acciones remotas, altas y bajas de usuarios, canales de aviso y SMTP de la empresa.
+  - **Alertas:** las que se reconocen y las que se resuelven a mano.
+  - **Accesos:** inicios de sesión y contraseñas incorrectas (solo de cuentas que existen; los intentos bloqueados no se registran), cambio, recuperación y restablecimiento de contraseñas.
+  - **Informes:** cada PDF descargado, con el periodo.
+- Los secretos se guardan como «(oculto)»: se sabe que cambiaron, no su valor. Al borrar un usuario o un servidor su historial se conserva; al borrar la empresa, se borra con ella.
+- Los registros se conservan un año (`RETENCION_AUDITORIA_DIAS`). La API: `GET /api/auditoria/` (filtros `categoria`, `usuario`, `servidor_id`, `desde`, `hasta`, `q`; páginas con `limite` y `desplazamiento`) y `GET /api/auditoria/exportar`.
+
 ---
 
 ## 8. Variables de Entorno
@@ -326,6 +339,7 @@ La configuración se define en un archivo `.env` en la raíz del repositorio (lo
 | `CORS_ORIGINS` | Orígenes permitidos, separados por comas (en producción, la URL del panel) | `*` |
 | `LOGIN_MAX_INTENTOS` / `LOGIN_MAX_INTENTOS_IP` / `LOGIN_VENTANA_MINUTOS` | Límite de intentos de inicio de sesión fallidos por correo y por IP | `5` / `20` / `15` |
 | `RETENCION_METRICAS_DIAS` / `RETENCION_ALERTAS_DIAS` | Días que se conservan las métricas y las alertas resueltas (`0` = siempre) | `30` / `90` |
+| `RETENCION_AUDITORIA_DIAS` | Días que se conserva el registro de auditoría (`0` = siempre) | `365` |
 | `MANTENIMIENTO_AUTOMATICO` / `MANTENIMIENTO_INTERVALO_HORAS` | Tareas periódicas: limpieza de datos antiguos (cada N horas), alerta de agentes desconectados (cada minuto) y recálculo de las líneas base de los umbrales dinámicos (cada hora) | `true` / `6` |
 | `SEGUNDOS_PARA_OFFLINE` | Segundos sin métricas para considerar un servidor `Offline` | `30` |
 | `FORWARDED_ALLOW_IPS` | Proxies de los que se acepta `X-Forwarded-For` (IP real del agente) | `*` |
@@ -339,7 +353,7 @@ La configuración se define en un archivo `.env` en la raíz del repositorio (lo
 El proyecto incluye pruebas automatizadas con **Pytest** que atacan la API real (FastAPI `TestClient` sobre SQLite en memoria, sin necesidad de PostgreSQL) y pruebas de rendimiento con **Locust**:
 
 - `test/integridad/`: aislamiento multi-tenant (una empresa no puede leer ni modificar recursos de otra).
-- `test/logica/`: motor de alertas (problemas sostenidos frente a picos sueltos, aviso y crítico, subida de gravedad, resolución automática con histéresis, una sola activa por problema, reconocer y resolver a mano, silencio, desconexión del agente, notificaciones agrupadas, RAM en %), umbrales dinámicos (franjas con zona horaria, percentiles, aprendizaje, franjas irregulares como el caso 5 %/90 %, mínimo absoluto, sensibilidad, anomalía que sube a crítico y banda en las gráficas), servicios vigilados (orígenes, estado degradado, alertas al fallar, detenerse o desaparecer y su resolución, reinicios en bucle, compatibilidad con agentes antiguos, permisos y aislamiento), comprobaciones HTTP, acciones remotas (permisos, entrega única, caducidad, resultado solo del propio agente), informes PDF (media, p95 y tiempo sobre los límites, disponibilidad con cortes, alertas que se solapan con el periodo, incidencias de servicios, discos, reglas del diagnóstico, periodos, nombres con emojis, informe general por rol y texto de los PDF leído con pypdf), series agregadas, retención de datos, estado Online/Offline y regeneración de tokens.
+- `test/logica/`: motor de alertas (problemas sostenidos frente a picos sueltos, aviso y crítico, subida de gravedad, resolución automática con histéresis, una sola activa por problema, reconocer y resolver a mano, silencio, desconexión del agente, notificaciones agrupadas, RAM en %), umbrales dinámicos (franjas con zona horaria, percentiles, aprendizaje, franjas irregulares como el caso 5 %/90 %, mínimo absoluto, sensibilidad, anomalía que sube a crítico y banda en las gráficas), servicios vigilados (orígenes, estado degradado, alertas al fallar, detenerse o desaparecer y su resolución, reinicios en bucle, compatibilidad con agentes antiguos, permisos y aislamiento), comprobaciones HTTP, acciones remotas (permisos, entrega única, caducidad, resultado solo del propio agente), informes PDF (media, p95 y tiempo sobre los límites, disponibilidad con cortes, alertas que se solapan con el periodo, incidencias de servicios, discos, reglas del diagnóstico, periodos, nombres con emojis, informe general por rol y texto de los PDF leído con pypdf), registro de auditoría (qué se registra con su antes y después, IP, inicios de sesión fallidos sin llenar la tabla, que nunca se guardan secretos, solo administradores y de su empresa, sin modificar ni borrar, filtros, páginas, CSV con fórmulas neutralizadas y retención), series agregadas, retención de datos, estado Online/Offline y regeneración de tokens.
 - `test/seguridad/`: hash de contraseñas y tokens, roles (RBAC), validación de entradas, datos que no deben exponerse, configuración obligatoria de secretos, límite de intentos de login, cambio y recuperación de contraseña y cifrado del SMTP.
 
 En cada `push` y *pull request*, GitHub Actions (`.github/workflows/ci.yml`) ejecuta las pruebas del backend y las del agente (lectura de Docker y Kubernetes con datos de ejemplo, comprobaciones HTTP y acciones) con Python 3.12, y comprueba el frontend con ESLint, TypeScript y la compilación de producción.

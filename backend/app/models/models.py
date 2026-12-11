@@ -277,3 +277,29 @@ class AccionServicio(Base):
     terminada = Column(DateTime, nullable=True)
 
     servidor = relationship("Servidor", back_populates="acciones_servicio")
+
+
+class RegistroAuditoria(Base):
+    """
+    Registro de auditoría: quién hizo qué, cuándo y desde dónde en una empresa (cambios de
+    configuración, gestión de alertas, accesos e informes). Solo se añaden filas: la API no
+    permite editarlas ni borrarlas, y se purgan por antigüedad (RETENCION_AUDITORIA_DIAS).
+    Guarda copias del correo del usuario y del nombre del objeto para que sigan siendo
+    legibles aunque se borren, y nunca secretos (contraseñas, tokens ni webhooks).
+    """
+    __tablename__ = "registros_auditoria"
+    __table_args__ = (Index("ix_auditoria_empresa_momento", "empresa_id", "momento"),)
+
+    id = Column(Integer, primary_key=True)
+    empresa_id = Column(UUID(as_uuid=True), ForeignKey("empresas.id", ondelete="CASCADE"), nullable=False)
+    momento = Column(DateTime(timezone=True), nullable=False)
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id", ondelete="SET NULL"), nullable=True)
+    usuario_email = Column(String(255), nullable=True)
+    categoria = Column(String(20), nullable=False)  # configuracion, alertas, accesos o informes
+    accion = Column(String(40), nullable=False)  # p. ej. servidor.reglas (ver app/services/auditoria.py)
+    objetivo_tipo = Column(String(20), nullable=True)  # servidor, usuario, alerta o empresa
+    objetivo_id = Column(String(64), nullable=True)
+    objetivo_nombre = Column(String(255), nullable=True)
+    detalle = Column(String(500), nullable=False)
+    cambios = Column(JSON, nullable=True)  # [{"campo", "antes", "despues"}] en los cambios de configuración
+    ip = Column(String(45), nullable=True)

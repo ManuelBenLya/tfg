@@ -159,7 +159,7 @@ def test_purga_borra_metricas_y_alertas_resueltas_antiguas(api, admin_y_servidor
     ])
     db_session.commit()
 
-    assert purgar_datos_antiguos(db_session) == {"metricas": 2, "alertas": 1}
+    assert purgar_datos_antiguos(db_session) == {"metricas": 2, "alertas": 1, "auditoria": 0}
 
     assert db_session.query(MetricaHardware).count() == 1
     # Las alertas activas nunca se borran, por antiguas que sean
@@ -178,5 +178,5 @@ def test_retencion_desactivada_no_borra_nada(api, admin_y_servidor, db_session, 
     ))
     db_session.commit()
 
-    assert purgar_datos_antiguos(db_session) == {"metricas": 0, "alertas": 0}
+    assert purgar_datos_antiguos(db_session) == {"metricas": 0, "alertas": 0, "auditoria": 0}
     assert db_session.query(MetricaHardware).count() == 1

@@ -53,4 +53,37 @@ export const extraerMensajeError = (err: unknown, porDefecto: string): string =>
   return porDefecto;
 };
 
+/** Pide un fichero (PDF, CSV) y lo guarda con el nombre que propone la API (Content-Disposition). */
+export const descargarFichero = async (
+  ruta: string,
+  params: Record<string, unknown>,
+  nombrePorDefecto: string,
+): Promise<void> => {
+  let respuesta;
+  try {
+    respuesta = await api.get<Blob>(ruta, { params, responseType: 'blob' });
+  } catch (error) {
+    // Con responseType blob, el error también llega como blob: se convierte a JSON para leer su detalle
+    if (isAxiosError(error) && error.response?.data instanceof Blob) {
+      try {
+        error.response.data = JSON.parse(await error.response.data.text());
+      } catch {
+        // No era JSON: se queda el mensaje por defecto
+      }
+    }
+    throw error;
+  }
+  const disposicion = respuesta.headers['content-disposition'];
+  const nombre = typeof disposicion === 'string' ? /filename="([^"]+)"/.exec(disposicion)?.[1] : undefined;
+
+  const url = window.URL.createObjectURL(respuesta.data);
+  const enlace = document.createElement('a');
+  enlace.href = url;
+  enlace.download = nombre ?? nombrePorDefecto;
+  document.body.appendChild(enlace);
+  enlace.click();
+  enlace.remove();
+  window.URL.revokeObjectURL(url);
+};
+
 export default api;

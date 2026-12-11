@@ -5,7 +5,8 @@ Cada agente inserta una lectura cada ~6 segundos (unas 14.000 al día por servid
 sin limpieza la tabla de métricas crece sin límite y acaba llenando el espacio del plan
 gratuito de la base de datos. Se borran:
   - las métricas con más de RETENCION_METRICAS_DIAS días;
-  - las alertas YA RESUELTAS con más de RETENCION_ALERTAS_DIAS días (las activas nunca).
+  - las alertas YA RESUELTAS con más de RETENCION_ALERTAS_DIAS días (las activas nunca);
+  - los registros de auditoría con más de RETENCION_AUDITORIA_DIAS días.
 
 La limpieza se hace desde la aplicación (y no con una política de TimescaleDB) para que
 funcione igual con TimescaleDB que con un PostgreSQL normal, como el de Supabase.
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.tiempo import ahora_utc
 from app.db.database import SessionLocal
-from app.models.models import Alerta, MetricaHardware
+from app.models.models import Alerta, MetricaHardware, RegistroAuditoria
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -27,7 +28,7 @@ logger = logging.getLogger("uvicorn.error")
 def purgar_datos_antiguos(db: Session, ahora: datetime | None = None) -> dict:
     """Borra los datos que superan el periodo de retención. Devuelve cuántas filas borró."""
     ahora = ahora or ahora_utc()
-    resultado = {"metricas": 0, "alertas": 0}
+    resultado = {"metricas": 0, "alertas": 0, "auditoria": 0}
 
     if settings.RETENCION_METRICAS_DIAS > 0:
         # metricas_hardware.tiempo se guarda en UTC sin zona horaria
@@ -46,6 +47,14 @@ def purgar_datos_antiguos(db: Session, ahora: datetime | None = None) -> dict:
             .delete(synchronize_session=False)
         )
 
+    if settings.RETENCION_AUDITORIA_DIAS > 0:
+        limite = ahora - timedelta(days=settings.RETENCION_AUDITORIA_DIAS)
+        resultado["auditoria"] = (
+            db.query(RegistroAuditoria)
+            .filter(RegistroAuditoria.momento < limite)
+            .delete(synchronize_session=False)
+        )
+
     db.commit()
     return resultado
 
@@ -54,10 +63,10 @@ def _ejecutar_purga() -> None:
     db = SessionLocal()
     try:
         borrado = purgar_datos_antiguos(db)
-        if borrado["metricas"] or borrado["alertas"]:
+        if any(borrado.values()):
             logger.info(
-                f"Retención de datos: {borrado['metricas']} métricas y "
-                f"{borrado['alertas']} alertas resueltas eliminadas"
+                f"Retención de datos: {borrado['metricas']} métricas, {borrado['alertas']} alertas "
+                f"resueltas y {borrado['auditoria']} registros de auditoría eliminados"
             )
     except Exception as e:
         db.rollback()

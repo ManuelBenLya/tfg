@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Activity, Bell, Boxes, LayoutDashboard, LogOut, Server, SlidersHorizontal, Users } from 'lucide-react';
+import { Activity, Bell, Boxes, LayoutDashboard, LogOut, ScrollText, Server, SlidersHorizontal, Users } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 import ThemeToggle from './ThemeToggle';
@@ -21,8 +21,9 @@ const ENLACES: Enlace[] = [
   { href: '/servers', texto: 'Servidores', icono: Server },
   { href: '/servicios', texto: 'Servicios', icono: Boxes },
   { href: '/alerts', texto: 'Alertas', icono: Bell },
-  // "Mi equipo" solo es visible para administradores
+  // "Mi equipo" y "Auditoría" solo son visibles para administradores
   { href: '/equipo', texto: 'Mi equipo', icono: Users, soloAdmin: true },
+  { href: '/auditoria', texto: 'Auditoría', icono: ScrollText, soloAdmin: true },
   { href: '/settings', texto: 'Ajustes', icono: SlidersHorizontal },
 ];
 
